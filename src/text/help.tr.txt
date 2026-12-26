@@ -1,0 +1,21 @@
+clawd: masaüstünde yaşayan yengeç
+
+Kullanım: clawd [seçenekler] [komut]
+
+Komutlar (açıksa ona iletilir, değilse önce açılır):
+  chat           konuşma balonunu aç/kapat
+  control        klavye kontrolünü aç/kapat
+  sleep          uyku yerine gönder
+  settings       ayar dosyasını aç
+  quit           kapat
+
+Seçenekler (ilk açılışta geçerlidir, ayar dosyasından önce gelir):
+  --dir KLASÖR   yapay zekânın çalışacağı klasör
+  --output AD    başlangıç ekranı, ör. eDP-1
+  --size N       yengecin boyu, 2-20
+  -h, --help     bu yardım
+
+Klavye kontrolü: ←/→ veya A/D yürü, Shift koş, Space/↑/W zıpla, ↓/S çömel,
+                 E el salla, Enter sohbet, Esc çık
+
+Ayar dosyası: ~/.config/clawd/config.toml

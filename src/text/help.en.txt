@@ -1,0 +1,21 @@
+clawd: a crab that lives on your desktop
+
+Usage: clawd [options] [command]
+
+Commands (sent to the running crab, or start it first):
+  chat           open/close the speech bubble
+  control        turn keyboard control on/off
+  sleep          send it to its sleeping spot
+  settings       open the config file
+  quit           quit
+
+Options (only when starting, they override the config file):
+  --dir FOLDER   folder the AI works in
+  --output NAME  screen to start on, e.g. eDP-1
+  --size N       size of the crab, 2-20
+  -h, --help     this help
+
+Keyboard control: ←/→ or A/D walk, Shift run, Space/↑/W jump, ↓/S crouch,
+                  E wave, Enter chat, Esc leave
+
+Config file: ~/.config/clawd/config.toml

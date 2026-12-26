@@ -1,0 +1,41 @@
+# Clawd settings. They apply as soon as you save, no restart needed.
+# A line you remove goes back to its default. Delete the file to get a fresh one next start.
+
+# Interface language: "auto" (system language), "tr" or "en"
+language = "auto"
+
+[look]
+# Color of the crab and its bubble
+color = "#d77757"
+# Eye color
+eye_color = "#171210"
+# Size of the crab, 2-20
+size = 5
+
+[behavior]
+# Should it wander around on its own?
+wander = true
+# Walking speed (pixels per second), 20-400
+walk_speed = 70
+# Minutes without attention before it gets sleepy. 0: never falls asleep on its own
+sleep_after = 3
+# Move the mouse onto the "Ask" button when the chat opens?
+move_pointer = true
+# Screen to start on, e.g. "eDP-1". Empty: the screen you are on.
+# Takes effect the next time it starts.
+start_screen = ""
+
+[ai]
+# Who answers: "claude" (Claude Code) or "antigravity" (agy)
+backend = "claude"
+# Folder it works in. It can read the files there.
+directory = "~"
+# "read": only reads, cannot change files or run commands
+# "edit": can also change files without asking
+access = "read"
+# Model name. Empty: the tool's own default.
+model = ""
+# Path of the tool. Empty: "claude" or "agy" is found automatically.
+command = ""
+# Extra instructions, e.g. "Always answer with a joke." Takes effect in a new chat.
+instructions = ""

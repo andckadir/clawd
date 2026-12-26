@@ -1,0 +1,40 @@
+/* clawd_accent ve clawd_on_accent ayarlardaki renkten gelir, main.rs ekler. */
+window.clawd { background: transparent; }
+
+.toast, .bubble {
+  background: #1f1a18;
+  color: #f5ece6;
+  border: 2px solid @clawd_accent;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 13px;
+}
+.toast { padding: 6px 10px; }
+.bubble { padding: 10px; }
+
+.bubble scrolledwindow, .bubble viewport { background: transparent; }
+.bubble label.user { color: mix(@clawd_accent, white, 0.5); }
+.bubble label.error { color: #ff8a80; }
+.bubble label.status { color: #a8978e; font-size: 12px; }
+.bubble label selection { background: @clawd_accent; color: @clawd_on_accent; }
+
+.bubble entry {
+  background: #2b2421;
+  color: #f5ece6;
+  border: 1px solid mix(@clawd_accent, #2b2421, 0.7);
+  border-radius: 4px;
+  box-shadow: none;
+  outline: none;
+  caret-color: @clawd_accent;
+}
+.bubble entry:focus-within { border-color: @clawd_accent; }
+.bubble button {
+  background: @clawd_accent;
+  color: @clawd_on_accent;
+  border: none;
+  border-radius: 4px;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 4px 12px;
+}
+.bubble button:hover { background: shade(@clawd_accent, 1.12); }

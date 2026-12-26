@@ -1,0 +1,41 @@
+# Clawd ayarları. Kaydettiğin anda uygulanır, Clawd'ı kapatıp açman gerekmez.
+# Sildiğin satır varsayılana döner. Dosyayı silersen bir sonraki açılışta yeniden oluşur.
+
+# Arayüz dili: "auto" (sistemin dili), "tr" veya "en"
+language = "auto"
+
+[look]
+# Yengecin ve balonun rengi
+color = "#d77757"
+# Göz rengi
+eye_color = "#171210"
+# Yengecin boyu, 2-20
+size = 5
+
+[behavior]
+# Kendi kendine gezsin mi?
+wander = true
+# Yürüme hızı (saniyede piksel), 20-400
+walk_speed = 70
+# Kaç dakika ilgilenilmezse uykusu gelsin? 0: kendiliğinden uyumaz
+sleep_after = 3
+# Sohbet açılınca fare "Sor" düğmesinin üstüne gelsin mi?
+move_pointer = true
+# İlk açılacağı ekran, ör. "eDP-1". Boşsa o an bulunduğun ekran.
+# Bir sonraki açılışta geçerli olur.
+start_screen = ""
+
+[ai]
+# Soruları kim yanıtlasın: "claude" (Claude Code) veya "antigravity" (agy)
+backend = "claude"
+# Çalışacağı klasör. Buradaki dosyaları okuyabilir.
+directory = "~"
+# "read": yalnızca okur, dosya değiştiremez ve komut çalıştıramaz
+# "edit": sormadan dosya da değiştirebilir
+access = "read"
+# Model adı. Boşsa aracın kendi varsayılanı.
+model = ""
+# Aracın yolu. Boşsa "claude" veya "agy" kendiliğinden bulunur.
+command = ""
+# Eklemek istediğin talimat, ör. "Bana hep şakayla cevap ver." Yeni sohbette geçerli olur.
+instructions = ""
