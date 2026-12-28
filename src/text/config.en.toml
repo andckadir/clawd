@@ -26,16 +26,57 @@ move_pointer = true
 start_screen = ""
 
 [ai]
-# Who answers: "claude" (Claude Code) or "antigravity" (agy)
+# Which tool answers: "claude" (Claude Code) or "antigravity" (agy)
 backend = "claude"
+# Which model answers? Empty: the tool's own default.
+#   claude:      "claude sonnet 5.6", "claude haiku 5.5", "claude opus" (no version: the latest)
+#   antigravity: "gemini neon", "gemini carbon", "claude sonnet 5.5", "claude opus 5.5"
+#                (Claude needs its version here; full list: agy models)
+model = ""
 # Folder it works in. It can read the files there.
 directory = "~"
 # "read": only reads, cannot change files or run commands
-# "edit": can also change files without asking
+# "edit": full access to your computer; writes files, runs commands and opens apps without asking
 access = "read"
-# Model name. Empty: the tool's own default.
-model = ""
+# How hard it thinks: "low", "medium", "high", "xhigh", "max".
+# Antigravity has no "max", and its Claude models have no "xhigh" either.
+# Empty: the tool's default, or "medium" for names without a version like "gemini neon". Higher
+# levels are slower and use more of your quota.
+effort = ""
+# Shell for running commands with "edit", e.g. "fish", "zsh". Empty: the tool's own default.
+shell = ""
+# Keep chats in the terminal history (/resume)? false: deleted when the chat ends
+history = true
 # Path of the tool. Empty: "claude" or "agy" is found automatically.
 command = ""
 # Extra instructions, e.g. "Always answer with a joke." Takes effect in a new chat.
 instructions = ""
+
+# ---- Example settings file ----
+# Every setting appears here once. This part is a comment and has no effect. Copy a value you
+# like to the same setting above; a setting that is active twice is an error.
+#
+#language = "en"                  # "auto", "tr", "en"
+#
+#[look]
+#color = "#5b8def"                # color of the crab and its bubble
+#eye_color = "#101418"            # eye color
+#size = 7                         # 2-20
+#
+#[behavior]
+#wander = true                    # wander on its own: true, false
+#walk_speed = 90                  # 20-400
+#sleep_after = 10                 # minutes, 0: never falls asleep on its own
+#move_pointer = false             # move the mouse onto "Ask" when the chat opens: true, false
+#start_screen = "eDP-1"           # empty: the screen you are on
+#
+#[ai]
+#backend = "antigravity"          # "claude", "antigravity"
+#model = "claude sonnet 5.5"      # or "gemini neon"; with claude: "claude sonnet 5.6"
+#effort = "high"                  # "low", "medium", "high", "xhigh", "max" (depends on the model)
+#directory = "~"                  # folder it works in
+#access = "read"                  # "read": only reads, "edit": writes and runs without asking
+#shell = "bash"                   # shell used with "edit": "bash", "zsh", "fish"
+#history = false                  # keep chats in the terminal history: true, false
+#command = "~/.local/bin/agy"     # path of the tool, empty: found automatically
+#instructions = "Keep it short."  # extra instructions

@@ -13,12 +13,17 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::ai::{self, Event};
 use crate::config::{self, Backend};
+use crate::crab::Work;
 use crate::desktop;
+use crate::history;
 use crate::i18n::t;
+use crate::recall::Recall;
 use crate::screen::desktop_bounds;
 
 const WIDTH: i32 = 400;
 const MARGIN: i32 = 8;
+/// Yazı kutusu buna kadar uzar, sonrası kutunun içinde kayar.
+const INPUT_MAX_HEIGHT: i32 = 120;
 const TAIL_W: i32 = 20;
 const TAIL_H: i32 = 12;
 
@@ -26,15 +31,18 @@ pub enum Signal {
     Opened,
     Closed,
     Started,
+    /// Yanıt sürerken ne yapıldığı değişti.
+    Working(Work),
     /// Yanıt bitti (hata dahil). Kullanıcı durdurduysa `Stopped` gelir.
     Finished { is_error: bool },
     Stopped,
 }
 
-/// Sürdürülebilen sohbet. Yalnızca başladığı araçta ve klasörde geçerlidir.
+/// Sürdürülebilen sohbet. Yalnızca başladığı araçta, klasörde ve kayıt ayarında geçerlidir.
 struct Session {
     backend: Backend,
     directory: PathBuf,
+    saved: bool,
     id: String,
 }
 
@@ -43,11 +51,18 @@ pub struct Chat {
     root: gtk4::Box,
     log: gtk4::Box,
     scroll: gtk4::ScrolledWindow,
-    entry: gtk4::Entry,
+    input: gtk4::TextView,
+    input_scroll: gtk4::ScrolledWindow,
+    placeholder: gtk4::Label,
+    /// Ölü tuş ya da giriş yöntemiyle yazılmakta olan, henüz kutuya girmemiş harf var.
+    composing: Cell<bool>,
     button: gtk4::Button,
     status: gtk4::Label,
+    /// Ayar dosyasındaki hata. Geçmişin parçası değildir, dosya düzelince kalkar.
+    config_error: gtk4::Label,
     tail: gtk4::DrawingArea,
     tail_x: Cell<i32>,
+    recall: RefCell<Recall>,
     session: RefCell<Option<Session>>,
     running: RefCell<Option<gio::Subprocess>>,
     /// "Yeni sohbet" sonrası eski yanıtın balona yazmasını önler.
@@ -85,18 +100,41 @@ impl Chat {
             .build();
         let status = label("", "status");
         status.set_visible(false);
-        let entry = gtk4::Entry::builder()
-            .hexpand(true)
+        let config_error = label("", "error");
+        config_error.set_visible(false);
+        // Tek satırlık kutu uzun yazıyı yana kaydırır, bu alt satıra geçirir.
+        let input = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .accepts_tab(false)
             .build();
-        let button = gtk4::Button::new();
+        // Görünür kaydırma çubuğu kutuyu tek satırdan yüksek tutardı.
+        let input_scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::External)
+            .propagate_natural_height(true)
+            .max_content_height(INPUT_MAX_HEIGHT)
+            .hexpand(true)
+            .css_classes(["input"])
+            .child(&input)
+            .build();
+        let placeholder = gtk4::Label::builder()
+            .css_classes(["placeholder"])
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .can_target(false)
+            .build();
+        let input_box = gtk4::Overlay::builder().child(&input_scroll).build();
+        input_box.add_overlay(&placeholder);
+        let button = gtk4::Button::builder().valign(gtk4::Align::End).build();
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        row.append(&entry);
+        row.append(&input_box);
         row.append(&button);
 
         let bubble = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         bubble.add_css_class("bubble");
         bubble.set_size_request(WIDTH, -1);
         bubble.append(&scroll);
+        bubble.append(&config_error);
         bubble.append(&status);
         bubble.append(&row);
 
@@ -112,11 +150,16 @@ impl Chat {
             root,
             log,
             scroll,
-            entry,
+            input,
+            input_scroll,
+            placeholder,
+            composing: Cell::new(false),
             button,
             status,
+            config_error,
             tail,
             tail_x: Cell::new(WIDTH / 2),
+            recall: RefCell::default(),
             session: RefCell::default(),
             running: RefCell::default(),
             generation: Cell::new(0),
@@ -132,12 +175,45 @@ impl Chat {
 
     fn connect(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.entry.connect_activate({
+        self.input.buffer().connect_changed({
             let weak = weak.clone();
             move |_| {
                 if let Some(c) = weak.upgrade() {
-                    c.submit();
+                    c.show_placeholder();
+                    c.fit();
                 }
+            }
+        });
+        self.input.connect_preedit_changed({
+            let weak = weak.clone();
+            move |_, preedit| {
+                if let Some(c) = weak.upgrade() {
+                    c.composing.set(!preedit.is_empty());
+                    c.show_placeholder();
+                }
+            }
+        });
+        // Satır sayısı yazıdan sonra, yerleşim sırasında belli olur.
+        self.input_scroll.vadjustment().connect_changed({
+            let weak = weak.clone();
+            move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.fit();
+                }
+            }
+        });
+        self.window.connect_realize({
+            let weak = weak.clone();
+            move |window| {
+                let weak = weak.clone();
+                window.surface().unwrap().connect_layout(move |_, _, _| {
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(c) = weak.upgrade() {
+                            c.settle_input();
+                        }
+                    });
+                });
             }
         });
         self.button.connect_clicked({
@@ -145,19 +221,16 @@ impl Chat {
             move |_| {
                 let Some(c) = weak.upgrade() else { return };
                 if c.is_running() { c.stop() } else { c.submit() }
-                c.entry.grab_focus();
+                c.input.grab_focus();
             }
         });
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         keys.connect_key_pressed({
             let weak = weak.clone();
-            move |_, key, _, _| {
-                if key == gdk::Key::Escape && let Some(c) = weak.upgrade() {
-                    c.close();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
+            move |_, key, _, modifiers| match weak.upgrade() {
+                Some(c) if c.on_key(key, modifiers) => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
             }
         });
         self.window.add_controller(keys);
@@ -203,13 +276,135 @@ impl Chat {
         });
     }
 
+    /// Tuşu kendisi kullandıysa `true` döner, yoksa tuş yazı kutusuna gider.
+    fn on_key(self: &Rc<Self>, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        use gdk::ModifierType as M;
+        let shift = modifiers.contains(M::SHIFT_MASK);
+        let ctrl = modifiers.contains(M::CONTROL_MASK);
+        if modifiers.contains(M::ALT_MASK) {
+            return false;
+        }
+        match key.to_lower() {
+            gdk::Key::Escape => self.close(),
+            // `Shift+Enter` kutuya kalır, yeni satır açar.
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+                if !shift && !self.composing.get() && self.input.has_focus() =>
+            {
+                self.submit()
+            }
+            // Çok satırlı yazıda oklar önce satırlar arasında gezer.
+            gdk::Key::Up | gdk::Key::KP_Up
+                if !ctrl && !shift && self.cursor_is_on_line_of(&self.input.buffer().start_iter()) =>
+            {
+                let current = self.text();
+                if let Some(question) = self.recall.borrow_mut().older(&current) {
+                    self.fill(question);
+                }
+            }
+            gdk::Key::Down | gdk::Key::KP_Down
+                if !ctrl && !shift && self.cursor_is_on_line_of(&self.input.buffer().end_iter()) =>
+            {
+                if let Some(question) = self.recall.borrow_mut().newer() {
+                    self.fill(question);
+                }
+            }
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => self.scroll_page(-1.0),
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => self.scroll_page(1.0),
+            gdk::Key::c | gdk::Key::Insert if ctrl => return self.copy(),
+            // Terminal alışkanlığı; `Ctrl+V` ve `Shift+Insert` kutunun kendisinde var.
+            gdk::Key::v if ctrl && shift => {
+                self.input.grab_focus();
+                let _ = self.input.activate_action("clipboard.paste", None);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn fill(&self, text: &str) {
+        let buffer = self.input.buffer();
+        buffer.set_text(text);
+        buffer.place_cursor(&buffer.end_iter());
+        self.input.scroll_mark_onscreen(&buffer.get_insert());
+    }
+
+    fn text(&self) -> String {
+        let buffer = self.input.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).into()
+    }
+
+    /// İmleç, verilen yerle ekranda aynı satırda mı? Kaydırılan satırlar ayrı sayılır.
+    fn cursor_is_on_line_of(&self, place: &gtk4::TextIter) -> bool {
+        let buffer = self.input.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        self.input.iter_location(&cursor).y() == self.input.iter_location(place).y()
+    }
+
+    /// Pencere büyürken kutu imlece doğru kayıyorsa GTK yeni yüksekliği kaydırmaya yansıtmaz:
+    /// ilk satırlar yukarıda kalır, altta boşluk olur. Pencere boyutlanınca burada eşitlenir.
+    fn settle_input(&self) {
+        let a = self.input_scroll.vadjustment();
+        let page = self.input.height() as f64;
+        if page > 0.0 && a.page_size() != page {
+            let upper = a.upper().max(page);
+            let value = a.value().min(upper - page);
+            a.configure(value, 0.0, upper, a.step_increment(), a.page_increment(), page);
+            self.input.scroll_mark_onscreen(&self.input.buffer().get_insert());
+        }
+    }
+
+    fn show_placeholder(&self) {
+        let is_empty = self.input.buffer().char_count() == 0 && !self.composing.get();
+        self.placeholder.set_visible(is_empty);
+    }
+
+    fn scroll_page(&self, direction: f64) {
+        let a = self.scroll.vadjustment();
+        a.set_value(a.value() + direction * a.page_size() * 0.8);
+    }
+
+    /// Kutuda seçili yazı varsa onu kutu kopyalar. Yoksa balonda fareyle seçilen, o da yoksa
+    /// son yanıt kopyalanır.
+    fn copy(self: &Rc<Self>) -> bool {
+        if self.input.buffer().has_selection() {
+            return false;
+        }
+        let messages: Vec<gtk4::Label> = std::iter::successors(self.log.first_child(), |w| {
+            w.next_sibling()
+        })
+        .filter_map(|w| w.downcast().ok())
+        .collect();
+        let selected = messages.iter().chain([&self.config_error]).find_map(|l| {
+            let (start, end) = l.selection_bounds()?;
+            let (start, end) = (start.min(end) as usize, start.max(end) as usize);
+            Some(l.text().chars().skip(start).take(end - start).collect::<String>())
+        });
+        // İlk satır karşılamadır, yanıt sayılmaz.
+        let answer = || {
+            let last = messages.iter().skip(1).rfind(|l| l.has_css_class("answer"))?;
+            Some(last.text().to_string())
+        };
+        let Some(text) = selected.or_else(answer) else { return true };
+        self.window.clipboard().set_text(&text);
+        if !self.is_running() {
+            self.set_status(Some(t().copied));
+            let chat = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                if !chat.is_running() {
+                    chat.set_status(None);
+                }
+            });
+        }
+        true
+    }
+
     fn greet(&self) {
         self.add(t().greeting, "answer");
     }
 
     /// Dil, renk ve araç ayarlarını arayüze yansıtır.
     pub fn apply_config(&self) {
-        self.entry.set_placeholder_text(Some(t().placeholder(config::get().ai.backend)));
+        self.placeholder.set_text(t().placeholder(config::get().ai.backend));
         self.button.set_label(if self.is_running() { t().stop } else { t().ask });
         self.tail.queue_draw();
         // Henüz bir şey konuşulmadıysa karşılama da yeni dilde olsun.
@@ -234,8 +429,13 @@ impl Chat {
         });
     }
 
-    pub fn show_error(&self, text: &str) {
-        self.add(text, "error");
+    /// Ayar hatasını gösterir, `None` kaldırır. Önceden bir hata duruyorsa `true` döner.
+    pub fn set_config_error(&self, text: Option<&str>) -> bool {
+        let had_error = self.config_error.get_visible();
+        self.config_error.set_text(text.unwrap_or_default());
+        self.config_error.set_visible(text.is_some());
+        self.fit();
+        had_error
     }
 
     pub fn is_open(&self) -> bool {
@@ -261,7 +461,7 @@ impl Chat {
                 glib::timeout_add_local_once(Duration::from_millis(80), move || chat.aim());
             }
         }
-        self.entry.grab_focus();
+        self.input.grab_focus();
     }
 
     /// Fareyi düğmenin üstüne taşımaya başlar. Pencere ekrandaki yerini bilemediği için
@@ -328,15 +528,23 @@ impl Chat {
 
     pub fn reset(&self) {
         self.generation.set(self.generation.get() + 1);
-        if self.is_running() {
-            self.stop();
-        }
+        let was_running = self.is_running();
+        self.stop();
         self.session.replace(None);
+        // Süren yanıt varsa kayıt süreç kapanınca silinir.
+        if !was_running {
+            self.discard_ended();
+        }
         while let Some(child) = self.log.first_child() {
             self.log.remove(&child);
         }
         self.set_status(None);
         self.greet();
+    }
+
+    /// Kaydedilmesi istenmeyen ve bitmiş sohbetleri siler.
+    fn discard_ended(&self) {
+        history::discard(self.session.borrow().as_ref().map(|s| s.id.as_str()));
     }
 
     pub fn stop(&self) {
@@ -355,18 +563,23 @@ impl Chat {
     }
 
     fn submit(self: &Rc<Self>) {
-        let prompt = self.entry.text().trim().to_owned();
+        let prompt = self.text().trim().to_owned();
         if prompt.is_empty() || self.is_running() {
             return;
         }
-        self.entry.set_text("");
+        self.fill("");
+        self.recall.borrow_mut().push(&prompt);
         self.add(&format!("› {prompt}"), "user");
         let settings = config::get();
         let session = self
             .session
             .borrow()
             .as_ref()
-            .filter(|s| s.backend == settings.ai.backend && s.directory == settings.ai.directory)
+            .filter(|s| {
+                s.backend == settings.ai.backend
+                    && s.directory == settings.ai.directory
+                    && s.saved == settings.ai.history
+            })
             .map(|s| s.id.clone());
         let question = match ai::ask(&settings.ai, session.as_deref(), &prompt) {
             Ok(q) => q,
@@ -395,10 +608,14 @@ impl Chat {
             let result = question.run(|event| {
                 // Oturum kimliği durdurulsa da saklanır ki sohbet kaldığı yerden sürsün.
                 if let Event::Session(id) = &event {
+                    if !settings.ai.history {
+                        history::mark_unsaved(settings.ai.backend, id);
+                    }
                     if chat.generation.get() == generation {
                         chat.session.replace(Some(Session {
                             backend: settings.ai.backend,
                             directory: settings.ai.directory.clone(),
+                            saved: settings.ai.history,
                             id: id.clone(),
                         }));
                     }
@@ -410,6 +627,7 @@ impl Chat {
                 match event {
                     Event::Session(_) => {}
                     Event::TextStart => {
+                        (chat.notify)(Signal::Working(Work::Think));
                         if !text.is_empty() {
                             text.push_str("\n\n");
                         }
@@ -422,7 +640,10 @@ impl Chat {
                             .set_text(text.trim());
                         chat.fit();
                     }
-                    Event::Tool(name) => chat.set_status(Some(&t().using_tool.replace("{}", &name))),
+                    Event::Tool(name) => {
+                        (chat.notify)(Signal::Working(ai::work(&name)));
+                        chat.set_status(Some(&t().using_tool.replace("{}", &name)));
+                    }
                     Event::Done { text: full, is_error: e } => {
                         is_error = e;
                         if e || text.is_empty() {
@@ -432,6 +653,7 @@ impl Chat {
                 }
             })
             .await;
+            chat.discard_ended();
             if !current() {
                 return;
             }

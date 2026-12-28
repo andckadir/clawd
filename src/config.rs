@@ -19,6 +19,7 @@ pub enum Language {
     En,
 }
 
+/// Soruyu yanıtlayan araç.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
@@ -64,13 +65,17 @@ pub struct Behavior {
     pub start_screen: String,
 }
 
-#[derive(Clone, PartialEq, Debug, Default, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ai {
     pub backend: Backend,
     pub directory: PathBuf,
     pub access: Access,
     pub model: String,
+    pub effort: String,
+    pub shell: String,
+    /// Sohbetler terminaldeki geçmişte kalsın mı?
+    pub history: bool,
     pub command: String,
     pub instructions: String,
 }
@@ -93,6 +98,22 @@ impl Default for Behavior {
     }
 }
 
+impl Default for Ai {
+    fn default() -> Self {
+        Ai {
+            backend: Backend::default(),
+            directory: PathBuf::new(),
+            access: Access::default(),
+            model: String::new(),
+            effort: String::new(),
+            shell: String::new(),
+            history: true,
+            command: String::new(),
+            instructions: String::new(),
+        }
+    }
+}
+
 fn rgb(hex: u32) -> gdk::RGBA {
     let c = |shift: u32| ((hex >> shift) & 0xff) as f32 / 255.0;
     gdk::RGBA::new(c(16), c(8), c(0), 1.0)
@@ -103,6 +124,9 @@ fn color<'de, D: serde::Deserializer<'de>>(d: D) -> Result<gdk::RGBA, D::Error> 
     gdk::RGBA::parse(&text)
         .map_err(|_| serde::de::Error::custom(format!("\"{text}\": #rrggbb")))
 }
+
+/// Düşünme düzeyleri. Antigravity'deki modellerde `max` yoktur.
+pub const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Komut satırında verilenler; ayar dosyasından önce gelir.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -137,6 +161,27 @@ fn parse(text: &str, over: &Overrides) -> Result<Config, String> {
     range("size", (2..=20).contains(&c.look.size), "2-20")?;
     range("walk_speed", (20.0..=400.0).contains(&c.behavior.walk_speed), "20-400")?;
     range("sleep_after", (0.0..=1440.0).contains(&c.behavior.sleep_after), "0-1440")?;
+    let model = &c.ai.model;
+    if c.ai.backend == Backend::Claude {
+        let name = model.trim().to_lowercase();
+        let known = name.is_empty()
+            || ["claude", "fable", "opus", "sonnet", "haiku"].iter().any(|n| name.contains(n));
+        let hint = if name.contains("gemini") {
+            format!("{model} → backend = \"antigravity\"")
+        } else {
+            format!("? {model} (claude sonnet 5.6, claude opus 5.6…)")
+        };
+        range("model", known, &hint)?;
+    }
+    // Claude yanlış düzeyi yalnızca uyarıp geçer, o yüzden burada denetlenir.
+    let mut levels = LEVELS.to_vec();
+    if c.ai.backend == Backend::Antigravity {
+        levels.retain(|l| *l != "max");
+    }
+    let effort = c.ai.effort.as_str();
+    range("effort", effort.is_empty() || levels.contains(&effort), &levels.join(", "))?;
+    let shell = &c.ai.shell;
+    range("shell", shell.is_empty() || find_shell(shell).is_some(), &format!("? {shell}"))?;
     c.ai.directory = expand(&c.ai.directory);
     range("directory", c.ai.directory.is_dir(), &format!("? {}", c.ai.directory.display()))?;
     Ok(c)
@@ -149,6 +194,14 @@ fn expand(path: &Path) -> PathBuf {
         Err(_) if path.as_os_str().is_empty() => glib::home_dir(),
         Err(_) => path.to_owned(),
     }
+}
+
+/// Kabuğu adından (`"fish"`) ya da yolundan bulur.
+pub fn find_shell(shell: &str) -> Option<PathBuf> {
+    if shell.is_empty() {
+        return None;
+    }
+    glib::find_program_in_path(expand(Path::new(shell)))
 }
 
 /// Dosya hatalıysa hatayı döndürür; ne yapılacağına çağıran karar verir.
@@ -213,7 +266,7 @@ mod tests {
     fn reads_values() {
         let c = read(
             "language = \"en\"\n[look]\ncolor = \"#00ff00\"\nsize = 8\n\
-             [ai]\nbackend = \"antigravity\"\ndirectory = \"/tmp\"\naccess = \"edit\"",
+             [ai]\nbackend = \"antigravity\"\nmodel = \"gemini neon\"\ndirectory = \"/tmp\"\naccess = \"edit\"",
         )
         .unwrap();
         assert_eq!((c.language, c.look.size), (Language::En, 8));
@@ -221,6 +274,53 @@ mod tests {
         assert_eq!((c.ai.backend, c.ai.access), (Backend::Antigravity, Access::Edit));
         assert_eq!(c.ai.directory, PathBuf::from("/tmp"));
         assert_eq!(c.behavior, Behavior::default());
+        assert!(c.ai.history, "yazılmadıysa kaydeder");
+        let c = read(
+            "[ai]\nbackend = \"antigravity\"\nmodel = \"gemini helium\"\neffort = \"xhigh\"\nshell = \"/bin/sh\"\nhistory = false",
+        )
+        .unwrap();
+        assert_eq!((c.ai.effort.as_str(), c.ai.history), ("xhigh", false));
+    }
+
+    #[test]
+    fn the_backend_is_chosen_separately() {
+        let backend = |ai: &str| read(&format!("[ai]\n{ai}")).unwrap().ai.backend;
+        assert_eq!(backend(""), Backend::Claude);
+        for model in ["", "claude", "claude sonnet 5.6", "Opus", "haiku"] {
+            assert_eq!(backend(&format!("model = \"{model}\"")), Backend::Claude);
+        }
+        for model in ["", "gemini neon", "claude sonnet 5.5", "opus 5.5"] {
+            let ai = format!("backend = \"antigravity\"\nmodel = \"{model}\"");
+            assert_eq!(backend(&ai), Backend::Antigravity);
+        }
+    }
+
+    /// Dosyanın sonundaki örnek, yorum işaretleri silinince geçerli olmalı ve her ayarı içermeli.
+    #[test]
+    fn the_commented_example_is_complete() {
+        for l in [Language::Tr, Language::En] {
+            let template = i18n::strings(l).config_template;
+            let (_, example) = template.split_once("# ----").unwrap();
+            let example: String = example
+                .lines()
+                .skip(1)
+                .filter(|l| l.starts_with("#[") || l.contains(" = "))
+                .map(|l| format!("{}\n", l.strip_prefix('#').unwrap()))
+                .collect();
+            read(&example).unwrap();
+            let keys = |text: &str| {
+                let mut out = vec![];
+                for (name, value) in text.parse::<toml::Table>().unwrap() {
+                    match value {
+                        toml::Value::Table(t) => out.extend(t.keys().map(|k| format!("{name}.{k}"))),
+                        _ => out.push(name),
+                    }
+                }
+                out.sort();
+                out
+            };
+            assert_eq!(keys(&example), keys(template));
+        }
     }
 
     #[test]
@@ -236,9 +336,16 @@ mod tests {
             ("[look]\nrenk = 1", "2: "),
             ("[look]\ncolor = \"kırmızımsı\"", "kırmızımsı"),
             ("[look]\nsize = 50", "2-20"),
-            ("[ai]\nbackend = \"gpt\"", "gpt"),
+            ("[ai]\nmodel = \"gpt 6\"", "? gpt 6 (claude sonnet"),
+            ("[ai]\nmodel = \"gemini neon\"", "backend = \"antigravity\""),
+            ("[ai]\nbackend = \"gemini\"", "2: "),
+            ("[ai]\nbackend = \"antigravity\"\neffort = \"max\"", "low, medium, high, xhigh"),
             ("[ai]\ndirectory = \"/yok/boyle\"", "/yok/boyle"),
             ("language = ", "1: "),
+            ("[ai]\neffort = \"cok\"", "low, medium, high, xhigh, max"),
+            ("[ai]\neffort = \"none\"", "low, medium"),
+            ("[ai]\nshell = \"yok-boyle-kabuk\"", "yok-boyle-kabuk"),
+            ("[ai]\nhistory = \"evet\"", "2: "),
         ] {
             let e = read(text).unwrap_err();
             assert!(e.contains(hint), "{text}: {e}");

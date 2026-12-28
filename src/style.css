@@ -18,16 +18,23 @@ window.clawd { background: transparent; }
 .bubble label.status { color: #a8978e; font-size: 12px; }
 .bubble label selection { background: @clawd_accent; color: @clawd_on_accent; }
 
-.bubble entry {
+.bubble scrolledwindow.input {
   background: #2b2421;
   color: #f5ece6;
   border: 1px solid mix(@clawd_accent, #2b2421, 0.7);
   border-radius: 4px;
   box-shadow: none;
   outline: none;
+  padding: 7px 8px;
+}
+.bubble scrolledwindow.input:focus-within { border-color: @clawd_accent; }
+.bubble textview, .bubble textview text {
+  background: transparent;
+  color: #f5ece6;
   caret-color: @clawd_accent;
 }
-.bubble entry:focus-within { border-color: @clawd_accent; }
+.bubble textview text selection { background: @clawd_accent; color: @clawd_on_accent; }
+.bubble label.placeholder { color: #a8978e; margin: 0 9px; }
 .bubble button {
   background: @clawd_accent;
   color: @clawd_on_accent;

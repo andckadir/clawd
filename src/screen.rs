@@ -126,7 +126,7 @@ impl Screen {
         let (w, h) = self.size();
         // Simgeler gövdeden taşabildiği için biraz dışarıdayken de çizilir.
         let frame = frame.filter(|f| {
-            let margin = 6 * f.cell;
+            let margin = 24 * f.cell;
             f.left + COLS * f.cell + margin > 0 && f.left - margin < w
         });
         self.stage.show_frame(frame);

@@ -70,14 +70,18 @@ ve eski ayarlarla devam eder.
 | `behavior.sleep_after` | `3` | kaç dakika sonra uykusu gelsin, 0 ise hiç |
 | `behavior.move_pointer` | `true` | sohbet açılınca fare "Sor" düğmesine gelsin mi |
 | `behavior.start_screen` | `""` | açılacağı ekran, ör. `"eDP-1"` |
-| `ai.backend` | `"claude"` | `"claude"` veya `"antigravity"` |
+| `ai.backend` | `"claude"` | yanıtlayan araç: `"claude"` (Claude Code) veya `"antigravity"` (`agy`) |
+| `ai.model` | `""` | yanıtlayan model, ör. `"claude sonnet 5.6"`, `"gemini neon"`; boşsa aracın varsayılanı |
 | `ai.directory` | `"~"` | yapay zekânın çalışacağı klasör |
-| `ai.access` | `"read"` | `"read"` yalnızca okur, `"edit"` dosya da değiştirir |
-| `ai.model` | `""` | model adı, boşsa aracın varsayılanı |
+| `ai.access` | `"read"` | `"read"` yalnızca okur, `"edit"` dosya yazar, komut çalıştırır, uygulama açar |
+| `ai.effort` | `""` | düşünme düzeyi: `low`, `medium`, `high`, `xhigh`, `max` (Antigravity'de `max` yok) |
+| `ai.shell` | `""` | komutların çalışacağı kabuk, ör. `"fish"`; boşsa aracın varsayılanı |
+| `ai.history` | `true` | sohbetler terminaldeki geçmişte kalsın mı; `false` ise sohbet bitince silinir |
 | `ai.command` | `""` | aracın yolu, boşsa kendiliğinden bulunur |
 | `ai.instructions` | `""` | eklenecek talimat |
 
-`look.color`, `[look]` başlığı altındaki `color` demektir.
+`look.color`, `[look]` başlığı altındaki `color` demektir. Dosyanın sonunda, yorum satırları içinde
+bütün ayarların doldurulmuş bir örneği vardır.
 
 ## Kullanım
 
@@ -87,10 +91,23 @@ ve eski ayarlarla devam eder.
 | Klavye kontrolü | çift tıkla ya da `clawd control` |
 | Taşı, fırlat | sürükleyip bırak |
 | Menü | sağ tık |
+| Numara yaptır | tıkla, menüden **Numara yap** ya da `clawd trick [AD]` |
 | Uyut, kapat | `clawd sleep`, `clawd quit` |
 
 Sohbet açılınca fare "Sor" düğmesinin üstüne gelir: yaz ve tıkla ya da `Enter`'a bas. Bunun için
 masaüstünün sanal fare desteği (wlr-virtual-pointer) gerekir; KDE'de yoktur, orada fare yerinde kalır.
+
+### Sohbette klavye
+
+| Tuş | Ne yapar |
+|---|---|
+| `Enter` | sorar |
+| `Shift+Enter` | alt satıra geçer; uzun yazı kendiliğinden geçer |
+| `↑` `↓` | önceki soruları kutuya getirir; Clawd kapanınca unutulur. Çok satırlı yazıda önce satırlar arasında gezer |
+| `PageUp` `PageDown` | konuşmayı kaydırır |
+| `Ctrl+V`, `Ctrl+Shift+V` | yapıştırır |
+| `Ctrl+C` | seçili yazıyı kopyalar; seçim yoksa son yanıtın tamamını |
+| `Esc` | sohbeti kapatır |
 
 ### Klavye kontrolü
 
@@ -101,10 +118,23 @@ masaüstünün sanal fare desteği (wlr-virtual-pointer) gerekir; KDE'de yoktur,
 | `Space`, `↑` veya `W` | zıpla |
 | `↓` veya `S` | çömel |
 | `E` | el salla |
+| `T` | numara yap |
 | `Enter` | sohbeti aç |
 | `Esc` | kontrolden çık |
 
 Bu mod açıkken klavye yengeçtedir, başka pencereye yazılamaz.
+
+### Animasyonlar
+
+Claude Code'da terminaldeki maskota tıklayınca oynayan 11 numarayı yapar: `wink`, `look`, `jump`,
+`cheer`, `waddle`, `boop`, `sneeze`, `spin`, `coin-hop`, `peekaboo`, `poof`. Her tıklamada ve boş
+kaldığında arada bir rastgele birini seçer.
+
+Yanıt hazırlanırken ne yapıldığını gösterir: düşünürken noktalar, dosya okuyup yazarken elinde
+kâğıt, komut ya da başka bir araç çalışırken tencere.
+
+Kapatınca el sallar, döne döne sıçrayıp ekranın altına düşer, son bir kez göz kırpıp gider. Beklemek
+istemezsen ikinci `clawd quit` hemen kapatır; giderken `clawd` yazarsan geri döner.
 
 ### Uyku
 
@@ -153,13 +183,48 @@ tuşa bağlamak yeterlidir.
 ## Yapay zekâ
 
 Sorular `claude -p` ya da `agy --print` ile yanıtlanır ve o hesabın kullanım kotasından düşer.
+Aracı `ai.backend`, modeli `ai.model` seçer:
+
+| `backend` | `model` |
+|---|---|
+| `"claude"` | `"claude sonnet 5.6"`, `"Claude Opus"` (sürümsüz: en yenisi) |
+| `"antigravity"` | `"gemini neon"`, `"gemini 4 neon high"`, `"claude sonnet 5.5"`, `"claude opus 5.5"` |
+
+Antigravity'deki Claude modelleri Claude Code'dakilerle aynı değildir ve sürümü yazmak gerekir; tam
+liste için `agy models`. `model` boşsa aracın kendi varsayılan modeli yanıtlar.
+
 Sohbet, "Yeni sohbet" denene, araç ya da klasör değişene veya Clawd kapatılana kadar aynı
 oturumda sürer.
 
 Varsayılan `access = "read"` ile dosya değiştirmek ve komut çalıştırmak engellenir. `agy` bu
 kipte normalde sormadan ikisini de yapar; Clawd onu yalnızca kendi başlattığı oturum için geçerli
-`deny` kurallarıyla çalıştırır, `agy` ayarlarına dokunmaz. `"edit"` dosya değiştirmeye izin verir,
-komut çalıştırma yine kapalıdır.
+`deny` kurallarıyla çalıştırır, `agy` ayarlarına dokunmaz.
+
+`access = "edit"` bilgisayara tam erişim verir: her klasöre yazar, komut çalıştırır, uygulama açar ve
+**sana sormaz**. Claude `auto` kipinde çalışır; komutları bir denetleyici inceler ve tehlikeli
+bulduklarını reddeder. `agy` için böyle bir denetim eklenmez.
+
+Claude Code kendi başına yalnızca bash ve zsh, `agy` ise yalnızca bash kullanabilir. `ai.shell` başka
+bir kabuksa Clawd modele komutları `fish -c '…'` biçiminde yazmasını söyler. `agy`'de bu talimat yeni
+sohbette geçerli olur.
+
+### Geçmiş
+
+Sohbetler terminaldeki geçmişte de görünür ve oradan sürdürülebilir:
+
+- **Claude:** `ai.directory` klasöründe `claude --resume` ya da `/resume`. Başka klasördeysen
+  `Ctrl+A` bütün projeleri gösterir.
+- **Antigravity:** `agy` içinde `/resume`.
+
+Claude Code, `claude -p` ile açılan sohbetleri kaydeder ama listelemez. Clawd bu yüzden yanıt bitince
+kayıttaki ilk mesajın `entrypoint` alanını `sdk-cli` yerine `cli` yapar. Bu belgelenmiş bir özellik
+değildir, Claude Code'un ileriki bir sürümünde çalışmayabilir. O zaman da `claude --resume KİMLİK`
+çalışır.
+
+`history = false` iken sohbet, sürebilmesi için bitene kadar diskte durur. "Yeni sohbet" deyince, araç,
+klasör ya da bu ayar değişip yeni soru sorulunca veya Clawd kapanınca silinir. Clawd düzgün kapanmazsa
+kalanlar bir sonraki açılışta silinir. Yalnızca bu bilgisayardaki kayıt silinir; ayar kapatılmadan
+önceki sohbetlere dokunulmaz.
 
 ## Geliştirme
 
@@ -167,11 +232,14 @@ komut çalıştırma yine kapalıdır.
     cargo clippy --all-targets
 
 - `src/crab.rs`: davranış ve fizik (GTK'sız, testli)
+- `src/anim.rs`: numaraların kareleri ve süreleri (GTK'sız, testli)
 - `src/stage.rs`: çizim
 - `src/screen.rs`: her ekrandaki şeffaf katman
 - `src/chat.rs`: konuşma balonu
+- `src/recall.rs`: önceki sorular
 - `src/desktop.rs`: etkin ekranı değiştirme, fareyi taşıma
 - `src/ai.rs`: `claude` ve `agy` süreçleri, akış çözümü
+- `src/history.rs`: terminaldeki geçmişe ekleme ve silme
 - `src/config.rs`: ayar dosyası
 - `src/i18n.rs`, `src/text/`: arayüz metinleri (yeni dil buraya eklenir)
 - `src/main.rs`: ekranlar, girdi, komutlar

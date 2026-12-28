@@ -1,9 +1,12 @@
 mod ai;
+mod anim;
 mod chat;
 mod config;
 mod crab;
 mod desktop;
+mod history;
 mod i18n;
+mod recall;
 mod screen;
 mod stage;
 
@@ -16,6 +19,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Layer, LayerShell};
 
+use anim::Trick;
 use chat::{Chat, Signal};
 use config::Overrides;
 use crab::{Crab, Habits};
@@ -33,6 +37,8 @@ enum Command {
     Chat,
     Control,
     Sleep,
+    /// Ad verilmediyse rastgele bir numara.
+    Trick(Option<Trick>),
     Settings,
     Quit,
 }
@@ -46,7 +52,7 @@ struct Options {
 /// Yardım istendiyse `None` döner.
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut o = Options { command: Command::Start, overrides: Overrides::default() };
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or(format!("{a} ?"));
         match a.as_str() {
@@ -64,6 +70,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             "chat" => o.command = Command::Chat,
             "control" => o.command = Command::Control,
             "sleep" => o.command = Command::Sleep,
+            "trick" => {
+                let trick = args.peek().and_then(|name| Trick::named(name));
+                if trick.is_some() {
+                    args.next();
+                }
+                o.command = Command::Trick(trick);
+            }
             "settings" => o.command = Command::Settings,
             "quit" => o.command = Command::Quit,
             _ => return Err(format!("{a} ?")),
@@ -116,6 +129,8 @@ fn main() -> glib::ExitCode {
                     return glib::ExitCode::FAILURE;
                 }
                 let p = Pet::new(app, &o);
+                // Önceki sefer düzgün kapanmadıysa kaydedilmeyecek sohbetler kalmış olabilir.
+                history::discard(None);
                 pet.replace(Some(p.clone()));
                 p
             }
@@ -123,7 +138,13 @@ fn main() -> glib::ExitCode {
         p.run(o.command);
         glib::ExitCode::SUCCESS
     });
-    app.run()
+    // Komutunu açık olana ileten kopya, onun süren sohbetini silmesin.
+    let is_primary = !app.is_remote();
+    let code = app.run();
+    if is_primary {
+        history::discard_on_exit();
+    }
+    code
 }
 
 /// Yengecin kendisi: ekranları, çizimi, girdiyi ve sohbeti birbirine bağlar.
@@ -269,6 +290,7 @@ impl Pet {
             (t().sleep_here, "app.sleep-here"),
             (t().sleep_corner, "app.sleep-corner"),
             (t().next_screen, "app.next-monitor"),
+            (t().trick, "app.trick"),
             (t().settings, "app.settings"),
             (t().quit, "app.quit"),
         ] {
@@ -305,12 +327,16 @@ impl Pet {
 
     fn reload_config(self: &Rc<Self>) {
         match config::load(&self.overrides) {
-            Ok(c) if c == *config::get() => {}
             Ok(c) => {
-                config::set(c);
-                self.apply_config();
+                // Hata, dosya eski haline döndürülerek de düzeltilmiş olabilir.
+                let recovered = self.chat.set_config_error(None);
+                let changed = c != *config::get();
+                if changed {
+                    config::set(c);
+                    self.apply_config();
+                }
                 // Sohbet açıkken bildirim balonun altında kalır.
-                if !self.chat.is_open() {
+                if (changed || recovered) && !self.chat.is_open() {
                     self.show_toast(t().config_applied, 3);
                 }
             }
@@ -322,9 +348,8 @@ impl Pet {
     fn report_config_error(self: &Rc<Self>, error: &str) {
         let text = t().config_error.replace("{}", error);
         eprintln!("clawd: {text}");
-        if self.chat.is_open() {
-            self.chat.show_error(&text);
-        } else {
+        self.chat.set_config_error(Some(&text));
+        if !self.chat.is_open() {
             self.show_toast(&text, 20);
         }
     }
@@ -568,6 +593,9 @@ impl Pet {
             self.crab.borrow_mut().step(dt / steps);
         }
         self.refresh();
+        if self.crab.borrow().is_gone() {
+            self.app.quit();
+        }
     }
 
     fn refresh(&self) {
@@ -582,14 +610,15 @@ impl Pet {
         let look = config::get().look.clone();
         let cell = look.size;
         let (width, height) = (COLS * cell, ROWS * cell);
+        let lift = pose.lift as i32 * cell / 10;
         let flip = screens
             .get(here)
-            .is_some_and(|s| local as i32 + 13 * cell > s.size().0);
+            .is_some_and(|s| local as i32 + pose.emote.reach() * cell > s.size().0);
         let toast = self.toast.borrow().clone();
         for (i, s) in screens.iter().enumerate() {
             let frame = placed.then(|| Frame {
                 left: x - offsets[i] - width / 2,
-                top: s.size().1 - y - height,
+                top: s.size().1 - y - height - lift,
                 cell,
                 flip,
                 color: look.color,
@@ -729,7 +758,11 @@ impl Pet {
 
     /// Tek tık sohbeti, çift tık klavye kontrolünü açar.
     fn clicked(self: &Rc<Self>) {
-        self.crab.borrow_mut().wave();
+        if self.crab.borrow().is_leaving() {
+            return;
+        }
+        // Terminaldeki gibi: her tıklamada başka bir numara.
+        self.crab.borrow_mut().play(Trick::random());
         self.wake();
         if let Some(id) = self.pending_click.take() {
             id.remove();
@@ -773,6 +806,7 @@ impl Pet {
                 match key.to_lower() {
                     gdk::Key::space | gdk::Key::Up | gdk::Key::w => p.crab.borrow_mut().jump(),
                     gdk::Key::e => p.crab.borrow_mut().wave(),
+                    gdk::Key::t => p.crab.borrow_mut().play(Trick::random()),
                     gdk::Key::Return | gdk::Key::KP_Enter => p.open_chat(),
                     gdk::Key::Escape => p.set_control(false),
                     _ => return glib::Propagation::Proceed,
@@ -834,6 +868,7 @@ impl Pet {
             p.run(Command::Sleep);
         });
         add("next-monitor", |p| p.next_monitor());
+        add("trick", |p| p.run(Command::Trick(None)));
         add("settings", |p| p.run(Command::Settings));
         add("quit", |p| p.run(Command::Quit));
     }
@@ -844,6 +879,16 @@ impl Pet {
                 self.pending.set(command);
             }
             return;
+        }
+        if self.crab.borrow().is_leaving() {
+            if command == Command::Quit {
+                self.app.quit();
+                return;
+            }
+            // Giderken çağrıldı: geri döner.
+            let mut c = self.crab.borrow_mut();
+            let x = c.x;
+            c.drop_at(x);
         }
         match command {
             Command::Start => {}
@@ -858,10 +903,21 @@ impl Pet {
                 self.set_control(false);
                 self.crab.borrow_mut().sleep();
             }
+            Command::Trick(trick) => {
+                self.crab.borrow_mut().play(trick.unwrap_or_else(Trick::random));
+            }
             Command::Settings => self.open_settings(),
             Command::Quit => {
                 self.chat.stop();
-                self.app.quit();
+                if !self.crab.borrow().is_placed() {
+                    self.app.quit();
+                    return;
+                }
+                self.chat.close();
+                self.hide_toast();
+                self.set_control(false);
+                // Veda bitince `advance` uygulamayı kapatır.
+                self.crab.borrow_mut().leave();
             }
         }
         self.wake();
@@ -897,6 +953,7 @@ impl Pet {
             Signal::Opened => self.crab.borrow_mut().set_held(true),
             Signal::Closed => self.crab.borrow_mut().set_held(false),
             Signal::Started => self.crab.borrow_mut().set_busy(true),
+            Signal::Working(work) => self.crab.borrow_mut().set_work(work),
             Signal::Stopped => self.crab.borrow_mut().set_busy(false),
             Signal::Finished { is_error } => {
                 self.crab.borrow_mut().set_busy(false);
@@ -1028,7 +1085,10 @@ mod tests {
         assert_eq!(o.overrides.start_screen.as_deref(), Some("DP-1"));
         assert_eq!(o.overrides.directory, Some(PathBuf::from("/")));
         assert!(parse("--help").unwrap().is_none());
-        for bad in ["--size 99", "--size", "zıpla", "--dir /yok/boyle"] {
+        let command = |s| parse(s).unwrap().unwrap().command;
+        assert_eq!(command("trick"), Command::Trick(None));
+        assert_eq!(command("trick coin-hop"), Command::Trick(Some(Trick::CoinHop)));
+        for bad in ["--size 99", "--size", "zıpla", "--dir /yok/boyle", "trick uç"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

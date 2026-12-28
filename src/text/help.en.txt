@@ -6,6 +6,8 @@ Commands (sent to the running crab, or start it first):
   chat           open/close the speech bubble
   control        turn keyboard control on/off
   sleep          send it to its sleeping spot
+  trick [NAME]   do a trick, a random one if no name is given: wink, look, jump, cheer,
+                 waddle, boop, sneeze, spin, coin-hop, peekaboo, poof
   settings       open the config file
   quit           quit
 
@@ -16,6 +18,9 @@ Options (only when starting, they override the config file):
   -h, --help     this help
 
 Keyboard control: ←/→ or A/D walk, Shift run, Space/↑/W jump, ↓/S crouch,
-                  E wave, Enter chat, Esc leave
+                  E wave, T do a trick, Enter chat, Esc leave
+
+In the chat:      Shift+Enter new line, ↑/↓ earlier questions, PageUp/PageDown scroll,
+                  Ctrl+V paste, Ctrl+C copy the selection or the last answer, Esc close
 
 Config file: ~/.config/clawd/config.toml

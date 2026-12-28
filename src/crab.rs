@@ -2,12 +2,16 @@
 //! `x` yengecin orta noktası, `y` ise yerden yüksekliğidir (yukarı pozitif, piksel).
 //! Ekranlar soldan sağa uç uca eklenir: `x` hepsini kapsayan tek bir şerit üzerindedir.
 
+use crate::anim::{Body, FAREWELL, LANDING, Player, Trick};
+
 const GRAVITY: f64 = 2200.0;
 const JUMP_SPEED: f64 = 820.0;
 const CONTROL_SPEED: f64 = 260.0;
 const RUN_SPEED: f64 = 560.0;
 const MAX_THROW: f64 = 2200.0;
 const LONG_NAP: f64 = 600.0;
+/// Bundan hızlı düşerse yere inince ezilir.
+const HARD_LANDING: f64 = 500.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Keys {
@@ -30,6 +34,30 @@ pub enum Eyes {
     Open,
     Closed,
     Happy,
+    /// Yukarı bakar.
+    Up,
+    /// Sağ gözünü kırpar.
+    Wink,
+}
+
+/// Yapay zekâ çalışırken yengecin yaptığı iş.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Work {
+    Think,
+    /// Dosya okuyor ya da yazıyor: kâğıt taşır.
+    File,
+    /// Komut ya da başka bir araç çalışıyor: tencere karıştırır.
+    Cook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Front,
+    /// Çömelmiş: kolları ve bacakları görünmez.
+    Squashed,
+    /// `anim::TURNS` içindeki kare.
+    Turned(u8),
+    Gone,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,11 +68,33 @@ pub enum Emote {
     Zzz(u8),
     /// Klavye kontrolü açık.
     Arrow(bool),
+    /// Ayaklarının dibinde toz.
+    Dust,
+    /// Kaybolduğu yerde dağılan toz bulutu.
+    Puff,
+    /// Elinde kâğıt var; `true` ise biraz yukarıda.
+    Paper(bool),
+    /// Tencere karıştırıyor: 2,6 saniyelik döngünün onda biri saniyelik adımı.
+    Pot(u8),
+}
+
+impl Emote {
+    /// Simgenin yengecin ortasından yana doğru uzandığı yer (hücre).
+    pub fn reach(self) -> i32 {
+        match self {
+            Emote::Pot(_) => 31,
+            Emote::Paper(_) => 17,
+            _ => 13,
+        }
+    }
 }
 
 /// Tek bir karede çizilecek duruş. İki kare eşitse yeniden çizmeye gerek yoktur.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Pose {
+    pub shape: Shape,
+    /// Numara yaparken yerden yükseklik (onda bir hücre). Eksi ise yerin altındadır.
+    pub lift: i16,
     pub look: i8,
     pub eyes: Eyes,
     /// Her bacağın uzunluğu (hücre).
@@ -84,7 +134,11 @@ pub struct Crab {
     controlled: bool,
     dragging: bool,
     busy: bool,
+    work: Work,
     held: bool,
+    trick: Option<Player>,
+    leaving: bool,
+    gone: bool,
     look: i8,
     clock: f64,
     last_touch: f64,
@@ -112,7 +166,11 @@ impl Crab {
             controlled: false,
             dragging: false,
             busy: false,
+            work: Work::Think,
             held: false,
+            trick: None,
+            leaving: false,
+            gone: false,
             look: 0,
             clock: 0.0,
             last_touch: 0.0,
@@ -143,6 +201,9 @@ impl Crab {
     pub fn drop_at(&mut self, x: f64) {
         self.placed = true;
         self.dragging = false;
+        self.leaving = false;
+        self.gone = false;
+        self.trick = None;
         self.x = x;
         self.y = 300.0;
         self.vx = 0.0;
@@ -183,6 +244,7 @@ impl Crab {
     /// Kendi başına oraya yürür, gerekirse ekran değiştirir.
     pub fn go_to(&mut self, x: f64) {
         self.set_controlled(false);
+        self.trick = None;
         let target = x.clamp(self.min_x(), self.max_x());
         self.held = false;
         self.act = Act::Walk { target, speed: CONTROL_SPEED, nap: None };
@@ -262,19 +324,52 @@ impl Crab {
 
     pub fn jump(&mut self) {
         self.touch();
-        if !self.airborne() && !self.dragging {
+        if !self.airborne() && !self.dragging && !self.leaving {
+            self.trick = None;
             self.vy = JUMP_SPEED;
         }
     }
 
+    /// Yerdeyse durup bir numara yapar.
+    pub fn play(&mut self, trick: Trick) {
+        self.touch();
+        if !self.airborne() && !self.dragging && !self.busy && !self.leaving {
+            self.act = Act::Idle { left: 3.0 };
+            self.trick = Some(Player::new(trick.keys()));
+        }
+    }
+
+    /// Vedalaşıp ekrandan çıkar. Havadaysa önce yere iner.
+    pub fn leave(&mut self) {
+        self.set_controlled(false);
+        self.set_busy(false);
+        self.dragging = false;
+        self.wave_left = 0.0;
+        self.happy_left = 0.0;
+        self.leaving = true;
+    }
+
+    pub fn is_leaving(&self) -> bool {
+        self.leaving
+    }
+
+    /// Veda bitti, ekranda hiçbir şey kalmadı.
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
     pub fn sleep(&mut self) {
         self.set_controlled(false);
+        self.trick = None;
         self.held = false;
         self.go_to_bed(CONTROL_SPEED, LONG_NAP);
     }
 
     pub fn set_controlled(&mut self, on: bool) {
         self.touch();
+        if !self.leaving {
+            self.trick = None;
+        }
         self.controlled = on;
         self.keys = Keys::default();
         self.act = Act::Idle { left: 3.0 };
@@ -282,6 +377,9 @@ impl Crab {
 
     pub fn set_keys(&mut self, keys: Keys) {
         self.touch();
+        if keys != Keys::default() {
+            self.trick = None;
+        }
         self.keys = keys;
     }
 
@@ -293,6 +391,14 @@ impl Crab {
     pub fn set_busy(&mut self, on: bool) {
         self.touch();
         self.busy = on;
+        self.work = Work::Think;
+        if on {
+            self.trick = None;
+        }
+    }
+
+    pub fn set_work(&mut self, work: Work) {
+        self.work = work;
     }
 
     /// Sohbet ya da menü açıkken kendi başına gezmez.
@@ -311,7 +417,11 @@ impl Crab {
     }
 
     pub fn drag_start(&mut self) {
+        if self.leaving {
+            return;
+        }
         self.touch();
+        self.trick = None;
         self.dragging = true;
         self.vx = 0.0;
         self.vy = 0.0;
@@ -335,6 +445,8 @@ impl Crab {
     /// Her ekran karesinde güncellenmesi gerekiyor mu, yoksa seyrek güncelleme yeter mi?
     pub fn is_lively(&self) -> bool {
         self.dragging
+            || self.trick.is_some()
+            || (self.leaving && !self.gone)
             || self.airborne()
             || self.vx.abs() > 1.0
             || self.wave_left > 0.0
@@ -350,11 +462,23 @@ impl Crab {
         if self.blink_in < -0.14 {
             self.blink_in = 2.0 + fastrand::f64() * 4.0;
         }
-        if !self.placed || self.screens.is_empty() || self.dragging {
+        if !self.placed || self.screens.is_empty() || self.dragging || self.gone {
             return;
         }
+        if self.trick.as_mut().is_some_and(|t| !t.step(dt)) {
+            self.trick = None;
+            self.gone = self.leaving;
+        }
 
-        let want = if self.controlled {
+        let want = if self.leaving {
+            // Vedadan önce durur ve yere iner.
+            if self.trick.is_none() && !self.gone && !self.airborne() && self.vx == 0.0 {
+                self.trick = Some(Player::new(FAREWELL));
+            }
+            0.0
+        } else if self.trick.is_some() {
+            0.0
+        } else if self.controlled {
             self.control_speed()
         } else {
             self.free_speed(dt)
@@ -374,6 +498,9 @@ impl Crab {
             }
             if self.y <= 0.0 {
                 self.y = 0.0;
+                if self.vy < -HARD_LANDING && self.keys == Keys::default() && !self.leaving {
+                    self.trick = Some(Player::new(LANDING));
+                }
                 self.vy = if self.vy < -900.0 { -self.vy * 0.35 } else { 0.0 };
             }
         } else {
@@ -479,12 +606,51 @@ impl Crab {
             } else if roll < 0.85 {
                 self.vy = JUMP_SPEED * 0.45;
             } else {
-                self.wave_left = 1.2;
+                self.trick = Some(Player::new(Trick::random().keys()));
             }
         }
     }
 
+    /// Numara karesinin duruşu.
+    fn trick_pose(&self, player: &Player) -> Pose {
+        let k = player.key();
+        let shape = match k.body {
+            Body::Turn(n) => Shape::Turned(n),
+            Body::Crouch => Shape::Squashed,
+            Body::Gone => Shape::Gone,
+            _ => Shape::Front,
+        };
+        Pose {
+            shape,
+            lift: (k.lift * 10.0).round() as i16,
+            look: k.look,
+            eyes: k.eyes,
+            legs: match k.body {
+                Body::LeftFoot => [2, 2, 0, 0],
+                Body::RightFoot => [0, 0, 2, 2],
+                _ => [2; 4],
+            },
+            arms: match k.body {
+                Body::ArmsUp => [2, 2],
+                Body::Wave(high) => [0, if high { 3 } else { 1 }],
+                _ => [0, 0],
+            },
+            drop: 0,
+            emote: if k.dust {
+                Emote::Dust
+            } else if k.body == Body::Gone && k.lift == 0.0 {
+                Emote::Puff
+            } else {
+                Emote::None
+            },
+        }
+    }
+
     pub fn pose(&self) -> Pose {
+        // Havadayken yere iniş karesi (sekince) gösterilmez.
+        if let Some(p) = self.trick.as_ref().filter(|_| !self.airborne()) {
+            return self.trick_pose(p);
+        }
         let tick = |hz: f64, n: u64| (self.clock * hz) as u64 % n;
         let asleep = self.is_asleep() && !self.busy;
         let crouch = self.controlled && self.keys.down && !self.airborne();
@@ -495,6 +661,9 @@ impl Crab {
             if tick(8.0, 2) == 0 { [2, 1, 2, 1] } else { [1, 2, 1, 2] }
         } else if self.airborne() {
             [1, 2, 2, 1]
+        } else if self.busy && self.work == Work::File {
+            // Kâğıdı yerinde adımlayarak taşır.
+            if tick(4.0, 2) == 0 { [2, 0, 2, 0] } else { [0, 2, 0, 2] }
         } else if self.vx.abs() > 8.0 {
             match self.walk_phase as u64 % 4 {
                 0 => [1, 2, 1, 2],
@@ -510,7 +679,12 @@ impl Crab {
         } else if self.wave_left > 0.0 {
             if tick(8.0, 2) == 0 { [0, 3] } else { [0, 2] }
         } else if self.busy {
-            if tick(4.0, 2) == 0 { [1, 0] } else { [0, 1] }
+            match self.work {
+                Work::Think if tick(4.0, 2) == 0 => [1, 0],
+                Work::Think => [0, 1],
+                Work::File => [0, tick(4.0, 2) as i8],
+                Work::Cook => [0, 0],
+            }
         } else {
             [0, 0]
         };
@@ -524,7 +698,11 @@ impl Crab {
         };
 
         let emote = if self.busy {
-            Emote::Dots(tick(2.5, 4) as u8)
+            match self.work {
+                Work::Think => Emote::Dots(tick(2.5, 4) as u8),
+                Work::File => Emote::Paper(tick(4.0, 2) == 1),
+                Work::Cook => Emote::Pot(tick(10.0, 26) as u8),
+            }
         } else if asleep {
             Emote::Zzz(tick(1.0, 3) as u8)
         } else if self.controlled {
@@ -533,8 +711,12 @@ impl Crab {
             Emote::None
         };
 
+        // Tencereye bakar.
+        let cooking = self.busy && self.work == Work::Cook;
         Pose {
-            look: self.look,
+            shape: if self.gone { Shape::Gone } else { Shape::Front },
+            lift: 0,
+            look: if cooking { 1 } else { self.look },
             eyes,
             legs,
             arms,
@@ -783,5 +965,83 @@ mod tests {
         c.set_screens(vec![(1920.0, 1000.0)]);
         run(&mut c, 5.0);
         assert!(!c.is_placed() && !c.is_lively());
+    }
+
+    #[test]
+    fn tricks_play_in_place_and_end() {
+        for t in Trick::ALL {
+            let mut c = landed();
+            c.set_held(true);
+            let x = c.x;
+            c.play(t);
+            assert!(c.is_lively());
+            run(&mut c, 3.0);
+            assert!(c.trick.is_none() && !c.is_lively(), "{t:?}");
+            assert_eq!((c.x, c.y, c.pose().lift), (x, 0.0, 0));
+        }
+    }
+
+    #[test]
+    fn tricks_give_way_to_the_user_and_to_work() {
+        let mut c = landed();
+        c.play(Trick::Spin);
+        c.drag_start();
+        assert!(c.trick.is_none());
+        c.drag_end(0.0, 0.0);
+        run(&mut c, 1.0);
+        c.play(Trick::Spin);
+        c.set_busy(true);
+        assert!(c.trick.is_none());
+        c.play(Trick::Spin);
+        assert!(c.trick.is_none(), "çalışırken numara yapmaz");
+    }
+
+    #[test]
+    fn shows_what_the_ai_is_doing() {
+        let mut c = landed();
+        c.set_busy(true);
+        assert!(matches!(c.pose().emote, Emote::Dots(_)));
+        c.set_work(Work::Cook);
+        assert!(matches!(c.pose().emote, Emote::Pot(_)));
+        c.set_work(Work::File);
+        assert!(matches!(c.pose().emote, Emote::Paper(_)));
+        // Yeni soru yine düşünerek başlar.
+        c.set_busy(false);
+        assert_eq!(c.pose().emote, Emote::None);
+        c.set_busy(true);
+        assert!(matches!(c.pose().emote, Emote::Dots(_)));
+    }
+
+    #[test]
+    fn leaves_from_any_state() {
+        let starts: [fn(&mut Crab); 6] = [
+            |_| {},
+            |c| c.sleep(),
+            |c| c.drag_start(),
+            |c| c.play(Trick::Peekaboo),
+            |c| c.set_busy(true),
+            |c| {
+                c.drag_start();
+                c.drag_to(500.0, 900.0);
+                c.drag_end(2000.0, 2000.0);
+            },
+        ];
+        for (i, start) in starts.iter().enumerate() {
+            let mut c = landed();
+            start(&mut c);
+            run(&mut c, 0.1);
+            c.leave();
+            let mut secs = 0.0;
+            while !c.is_gone() {
+                assert!(c.is_lively(), "{i}");
+                c.step(DT);
+                secs += DT;
+                assert!(secs < 7.0, "{i}: çıkamadı");
+            }
+            assert_eq!(c.pose().shape, Shape::Gone);
+            // Yeniden çağrılırsa geri düşer.
+            c.drop_at(c.x);
+            assert!(!c.is_leaving() && c.pose().shape != Shape::Gone);
+        }
     }
 }

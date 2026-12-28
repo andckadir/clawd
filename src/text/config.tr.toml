@@ -26,16 +26,57 @@ move_pointer = true
 start_screen = ""
 
 [ai]
-# Soruları kim yanıtlasın: "claude" (Claude Code) veya "antigravity" (agy)
+# Hangi araç yanıtlasın: "claude" (Claude Code) veya "antigravity" (agy)
 backend = "claude"
+# Hangi model yanıtlasın? Boşsa aracın kendi varsayılanı.
+#   claude:      "claude sonnet 5.6", "claude haiku 5.5", "claude opus" (sürümsüz: en yenisi)
+#   antigravity: "gemini neon", "gemini carbon", "claude sonnet 5.5", "claude opus 5.5"
+#                (Claude'da sürümü yazmak gerekir; tam liste: agy models)
+model = ""
 # Çalışacağı klasör. Buradaki dosyaları okuyabilir.
 directory = "~"
 # "read": yalnızca okur, dosya değiştiremez ve komut çalıştıramaz
-# "edit": sormadan dosya da değiştirebilir
+# "edit": bilgisayarına tam erişir; sormadan dosya yazar, komut çalıştırır, uygulama açar
 access = "read"
-# Model adı. Boşsa aracın kendi varsayılanı.
-model = ""
+# Ne kadar düşünsün: "low", "medium", "high", "xhigh", "max".
+# Antigravity'de "max" yoktur, oradaki Claude modellerinde "xhigh" da yoktur.
+# Boşsa aracın varsayılanı, "gemini neon" gibi sürümsüz adlarda "medium". Yüksek düzey daha
+# yavaştır ve kotayı daha çok harcar.
+effort = ""
+# "edit" ile komutları hangi kabukta çalıştırsın, ör. "fish", "zsh". Boşsa aracın varsayılanı.
+shell = ""
+# Sohbetler terminaldeki geçmişte (/resume) kalsın mı? false: sohbet bitince silinir
+history = true
 # Aracın yolu. Boşsa "claude" veya "agy" kendiliğinden bulunur.
 command = ""
 # Eklemek istediğin talimat, ör. "Bana hep şakayla cevap ver." Yeni sohbette geçerli olur.
 instructions = ""
+
+# ---- Örnek ayar dosyası ----
+# Her ayar burada bir kez geçer. Bu bölüm yorumdur, etkisi yoktur. Beğendiğin değeri yukarıdaki
+# aynı ayara yaz; bir ayar dosyada iki kez açık olursa hata verir.
+#
+#language = "tr"                  # "auto", "tr", "en"
+#
+#[look]
+#color = "#5b8def"                # yengecin ve balonun rengi
+#eye_color = "#101418"            # göz rengi
+#size = 7                         # 2-20
+#
+#[behavior]
+#wander = true                    # kendi kendine gezsin mi: true, false
+#walk_speed = 90                  # 20-400
+#sleep_after = 10                 # dakika, 0: kendiliğinden uyumaz
+#move_pointer = false             # sohbet açılınca fare "Sor"a gelsin mi: true, false
+#start_screen = "eDP-1"           # boşsa bulunduğun ekran
+#
+#[ai]
+#backend = "antigravity"          # "claude", "antigravity"
+#model = "claude sonnet 5.5"      # ya da "gemini neon"; claude ile "claude sonnet 5.6"
+#effort = "high"                  # "low", "medium", "high", "xhigh", "max" (modele göre değişir)
+#directory = "~"                  # çalışacağı klasör
+#access = "read"                  # "read": yalnızca okur, "edit": sormadan yazar ve çalıştırır
+#shell = "bash"                   # "edit" ile kullanılacak kabuk: "bash", "zsh", "fish"
+#history = false                  # sohbet terminal geçmişinde kalsın mı: true, false
+#command = "~/.local/bin/agy"     # aracın yolu, boşsa kendiliğinden bulunur
+#instructions = "Kısa yaz."       # ek talimat

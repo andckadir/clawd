@@ -6,6 +6,8 @@ Komutlar (açıksa ona iletilir, değilse önce açılır):
   chat           konuşma balonunu aç/kapat
   control        klavye kontrolünü aç/kapat
   sleep          uyku yerine gönder
+  trick [AD]     numara yaptır; ad verilmezse rastgele: wink, look, jump, cheer,
+                 waddle, boop, sneeze, spin, coin-hop, peekaboo, poof
   settings       ayar dosyasını aç
   quit           kapat
 
@@ -16,6 +18,9 @@ Seçenekler (ilk açılışta geçerlidir, ayar dosyasından önce gelir):
   -h, --help     bu yardım
 
 Klavye kontrolü: ←/→ veya A/D yürü, Shift koş, Space/↑/W zıpla, ↓/S çömel,
-                 E el salla, Enter sohbet, Esc çık
+                 E el salla, T numara yap, Enter sohbet, Esc çık
+
+Sohbette:        Shift+Enter alt satır, ↑/↓ önceki sorular, PageUp/PageDown kaydır,
+                 Ctrl+V yapıştır, Ctrl+C seçileni ya da son yanıtı kopyala, Esc kapat
 
 Ayar dosyası: ~/.config/clawd/config.toml
