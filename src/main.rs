@@ -6,6 +6,7 @@ mod crab;
 mod desktop;
 mod history;
 mod i18n;
+mod net;
 mod recall;
 mod screen;
 mod stage;
@@ -164,7 +165,7 @@ struct Pet {
     home: Cell<Option<(u32, f64)>>,
     /// Kullanıcının seçtiği uyku yeri. `None` ise sağ alt köşe.
     bed: RefCell<Option<Bed>>,
-    /// Yengeç ekrana bırakılmadan gelen komut.
+    /// Yengeç daha gelmeden verilen komut.
     pending: Cell<Command>,
     toast: RefCell<Option<String>>,
     toast_serial: Cell<u32>,
@@ -417,8 +418,10 @@ impl Pet {
             .iter()
             .position(|s| Some(&s.monitor) == monitor)
             .unwrap_or(0);
-        self.drop_on(i, 0.75);
-        self.run(self.pending.replace(Command::Start));
+        // Gelen komut yere inince çalışır.
+        self.crab.borrow_mut().enter(i);
+        self.wake();
+        self.refresh();
     }
 
     fn drop_on(&self, screen: usize, fraction: f64) {
@@ -584,7 +587,7 @@ impl Pet {
         self.tick.replace(Some((id, tick)));
     }
 
-    fn advance(&self) {
+    fn advance(self: &Rc<Self>) {
         let now = Instant::now();
         let dt = (now - self.last_step.replace(now)).as_secs_f64().min(0.12);
         // Küçük adımlar yavaş karelerde de fiziği kararlı tutar.
@@ -595,6 +598,9 @@ impl Pet {
         self.refresh();
         if self.crab.borrow().is_gone() {
             self.app.quit();
+        }
+        if self.pending.get() != Command::Start && !self.crab.borrow().is_arriving() {
+            self.run(self.pending.replace(Command::Start));
         }
     }
 
@@ -820,8 +826,10 @@ impl Pet {
             move |_, key, _, _| {
                 if let Some(p) = weak.upgrade()
                     && p.crab.borrow().is_controlled()
+                    && !set_key(&p, key, false)
+                    && matches!(key.to_lower(), gdk::Key::space | gdk::Key::Up | gdk::Key::w)
                 {
-                    set_key(&p, key, false);
+                    p.crab.borrow_mut().end_jump();
                 }
             }
         });
@@ -880,6 +888,8 @@ impl Pet {
             }
             return;
         }
+        // Yeni komut, açılışta bekleyenin yerine geçer.
+        self.pending.set(Command::Start);
         if self.crab.borrow().is_leaving() {
             if command == Command::Quit {
                 self.app.quit();
@@ -954,6 +964,12 @@ impl Pet {
             Signal::Closed => self.crab.borrow_mut().set_held(false),
             Signal::Started => self.crab.borrow_mut().set_busy(true),
             Signal::Working(work) => self.crab.borrow_mut().set_work(work),
+            Signal::Offline => {
+                self.crab.borrow_mut().set_work(crab::Work::Think);
+                if !self.chat.is_open() {
+                    self.show_toast(t().offline, 20);
+                }
+            }
             Signal::Stopped => self.crab.borrow_mut().set_busy(false),
             Signal::Finished { is_error } => {
                 self.crab.borrow_mut().set_busy(false);

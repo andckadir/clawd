@@ -24,6 +24,9 @@ explaining how. Start graphical apps detached so they stay open after you answer
 `setsid -f firefox >/dev/null 2>&1`; `xdg-open` opens files and links. Nobody confirms your \
 commands, so if a request would delete, overwrite or send something the user did not clearly ask \
 for, ask in your answer first.";
+/// Bağlantı iş yarımken koptuysa, internet gelince gönderilir.
+pub const CONTINUE: &str = "(The internet connection dropped and is back now. Carry on with my \
+last request from where you were; check what is already done instead of doing it twice.)";
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -32,6 +35,9 @@ pub enum Event {
     TextStart,
     Text(String),
     Tool(String),
+    ToolDone,
+    /// Araç sunucusuna ulaşamıyor olabilir.
+    Stalled,
     Done { text: String, is_error: bool },
 }
 
@@ -75,6 +81,7 @@ impl Parser {
                 }
                 match s["step_type"].as_str().unwrap_or_default() {
                     "tool" if s["state"] == "ACTIVE" => vec![Event::Tool(text(&s["tool_name"]))],
+                    "tool" => vec![Event::ToolDone],
                     "agent_response" if s["text_delta"].is_string() => {
                         let mut out = vec![];
                         let step = s["step_index"].as_i64();
@@ -110,6 +117,11 @@ fn claude_events(v: &Value) -> Vec<Event> {
     }
     match v["type"].as_str().unwrap_or_default() {
         "system" if v["subtype"] == "init" => vec![Event::Session(text(&v["session_id"]))],
+        // Sunucudan yanıt geldiyse (yoğunluk gibi) durum kodu doludur.
+        "system" if v["subtype"] == "api_retry" && v["error_status"].is_null() => {
+            vec![Event::Stalled]
+        }
+        "user" => vec![Event::ToolDone],
         "stream_event" => {
             let e = &v["event"];
             match e["type"].as_str().unwrap_or_default() {
@@ -167,7 +179,19 @@ fn find(backend: Backend) -> OsString {
         .map_or_else(|| name.into(), Into::into)
 }
 
-fn persona(ai: &Ai) -> String {
+/// Sohbet sürerken ayar değişirse eklenir. Yoksa model daha önce söylediğine ("yalnızca
+/// okuyabiliyorum") bağlı kalır; `agy` yeni talimatı hiç görmez.
+pub fn with_new_settings(ai: &Ai, prompt: &str) -> String {
+    format!(
+        "{prompt}\n\n<instructions>\nThe user has just changed your settings. Whatever you said \
+         earlier about what you can or cannot do here is out of date; this applies now:\n{}\n\
+         </instructions>",
+        persona(ai)
+    )
+}
+
+/// Modele verilen talimat: kişiliği, yetkisi ve kabuğu.
+pub fn persona(ai: &Ai) -> String {
     let access = match ai.access {
         Access::Read => READ_ONLY,
         Access::Edit => FULL_ACCESS,
@@ -344,7 +368,7 @@ fn command_line(ai: &Ai, session: Option<&str>, prompt: &str) -> (Vec<String>, S
 pub fn work(tool: &str) -> Work {
     let tool = tool.to_lowercase();
     let file = ["read", "write", "edit", "file", "glob", "grep", "list_dir"];
-    if file.iter().any(|f| tool.contains(f)) { Work::File } else { Work::Cook }
+    if file.iter().any(|f| tool.contains(f)) { Work::File } else { Work::Computer }
 }
 
 /// Süren bir soru.
@@ -406,7 +430,13 @@ impl Question {
                         on_event(e);
                     }
                 }
-                None if !line.trim().is_empty() => noise.push(line.to_string()),
+                None if !line.trim().is_empty() => {
+                    // `agy` internet yokken de oturum kapalı sanıp giriş bekler.
+                    if line.starts_with("Authentication required") {
+                        on_event(Event::Stalled);
+                    }
+                    noise.push(line.to_string());
+                }
                 None => {}
             }
         }
@@ -453,6 +483,16 @@ mod tests {
             []
         );
         assert_eq!(p(r#"{"type":"rate_limit_event"}"#), []);
+        assert_eq!(
+            p(r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result"}]}}"#),
+            [Event::ToolDone]
+        );
+        assert_eq!(
+            p(r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":null,"error":"unknown"}"#),
+            [Event::Stalled]
+        );
+        // Sunucu yanıt verdi: internet var.
+        assert_eq!(p(r#"{"type":"system","subtype":"api_retry","error_status":529}"#), []);
         assert!(parser.line("Error: bir şey").is_none());
     }
 
@@ -581,6 +621,14 @@ mod tests {
     }
 
     #[test]
+    fn changed_settings_are_announced() {
+        let ai = |access| Ai { access, ..Default::default() };
+        assert_ne!(persona(&ai(Access::Read)), persona(&ai(Access::Edit)));
+        let message = with_new_settings(&ai(Access::Edit), "yaz");
+        assert!(message.starts_with("yaz\n") && message.contains("run any command"));
+    }
+
+    #[test]
     fn other_shells_are_asked_for() {
         let ask = |backend, access, shell: &str| {
             shell_instruction(&Ai {
@@ -607,7 +655,7 @@ mod tests {
             assert_eq!(work(tool), Work::File, "{tool}");
         }
         for tool in ["Bash", "run_command", "WebSearch"] {
-            assert_eq!(work(tool), Work::Cook, "{tool}");
+            assert_eq!(work(tool), Work::Computer, "{tool}");
         }
     }
 }

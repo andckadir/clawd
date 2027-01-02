@@ -5,13 +5,19 @@ use gtk4::subclass::prelude::*;
 use gtk4::{gdk, glib, graphene};
 
 use crate::anim::TURNS;
-use crate::crab::{Emote, Eyes, Pose, Shape};
+use crate::crab::{Emote, Eyes, Mound, Pose, Shape};
 
 /// Terminaldeki yengeçle aynı oranlar: 17x10 hücre.
 pub const COLS: i32 = 17;
 pub const ROWS: i32 = 10;
 const LEG_COLS: [i32; 4] = [2, 4, 12, 14];
 const DUST: gdk::RGBA = gdk::RGBA::new(0.66, 0.66, 0.66, 1.0);
+/// Kumun kendisi, koyu taneleri ve ışık alan kenarı.
+const SAND: [gdk::RGBA; 3] = [
+    gdk::RGBA::new(0.89, 0.76, 0.53, 1.0),
+    gdk::RGBA::new(0.74, 0.59, 0.37, 1.0),
+    gdk::RGBA::new(0.96, 0.87, 0.68, 1.0),
+];
 
 /// Ekranda çizilecek kare: sol üst köşe (piksel), hücre boyu ve duruş.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -114,6 +120,32 @@ fn draw(snapshot: &gtk4::Snapshot, f: &Frame) {
         snapshot.append_color(color, &r);
     };
     let p = &f.pose;
+    // Yengecin ortasından ölçülen bir nokta; birimi gövdenin yarısıdır.
+    let point = |x: f32, y: f32| {
+        let (w, h) = (COLS as f32 * c / 2.0, ROWS as f32 * c / 2.0);
+        graphene::Point::new(f.left as f32 + w * (1.0 + x), f.top as f32 + h * (1.0 + y))
+    };
+    let back = |p: &graphene::Point| graphene::Point::new(-p.x(), -p.y());
+    snapshot.save();
+    if p.flex != 0 {
+        // Bir yana basılınca öbür yana biraz taşar.
+        let flex = p.flex as f32 / 1000.0;
+        let (sx, sy) = if flex < 0.0 {
+            (1.0 - flex * 0.6, 1.0 + flex)
+        } else {
+            (1.0 - flex * 0.8, 1.0 + flex * 0.6)
+        };
+        let still = point(p.anchor.0 as f32, p.anchor.1 as f32);
+        snapshot.translate(&still);
+        snapshot.scale(sx, sy);
+        snapshot.translate(&back(&still));
+    }
+    if p.turn != 0 {
+        let middle = point(0.0, 0.0);
+        snapshot.translate(&middle);
+        snapshot.rotate(p.turn as f32 / 10.0);
+        snapshot.translate(&back(&middle));
+    }
     match p.shape {
         Shape::Front => front(&rect, f),
         // Ayakları altında kalır, gövde yere oturur.
@@ -122,13 +154,22 @@ fn draw(snapshot: &gtk4::Snapshot, f: &Frame) {
             eyes(&rect, p.eyes, p.look as f32, 2.0, &eye);
         }
         Shape::Turned(n) => {
-            for (y, row) in TURNS[n as usize].iter().enumerate() {
-                for (x, cell) in row.bytes().enumerate() {
-                    let color = if cell == b'o' { &eye } else { &body };
-                    if cell != b'.' {
-                        rect(x as f32, y as f32 * 2.0, 1.0, 2.0, color);
-                    }
+            let mut eye_at = vec![];
+            let rows = &TURNS[n as usize];
+            let is_body = |x: usize, y: usize| rows.get(y).is_some_and(|r| r.as_bytes()[x] != b'.');
+            for (y, row) in rows.iter().enumerate() {
+                for x in (0..COLS as usize).filter(|&x| is_body(x, y)) {
+                    // Eğilince arada çizgi kalmasın diye komşusunun altına uzanır.
+                    let w = if x + 1 < COLS as usize && is_body(x + 1, y) { 1.5 } else { 1.0 };
+                    let h = if is_body(x, y + 1) { 2.5 } else { 2.0 };
+                    rect(x as f32, y as f32 * 2.0, w, h, &body);
                 }
+                for (x, _) in row.bytes().enumerate().filter(|(_, cell)| *cell == b'o') {
+                    eye_at.push((x as f32, y as f32 * 2.0));
+                }
+            }
+            for (x, y) in eye_at {
+                rect(x, y, 1.0, 2.0, &eye);
             }
         }
         Shape::Gone => {}
@@ -194,7 +235,62 @@ fn draw(snapshot: &gtk4::Snapshot, f: &Frame) {
                 side(17.0, y + line, w, 0.6, &DUST);
             }
         }
-        Emote::Pot(step) => pot(&side, step, &body),
+        Emote::Laptop(step) => laptop(&rect, step, &body),
+    }
+    snapshot.restore();
+
+    // Kum ve toz yengeçle birlikte dönmez, zeminde kendi yerinde durur.
+    let feet = (
+        f.left as f32 + COLS as f32 * c / 2.0,
+        (f.top + ROWS * f.cell + p.lift as i32 * f.cell / 10) as f32,
+    );
+    if let Some(m) = p.mound {
+        mound(snapshot, feet, c, m);
+    }
+    for s in p.specks.iter().filter(|s| s.size > 0) {
+        let size = (s.size as f32 * c / 10.0).max(1.0);
+        let (x, y) = (feet.0 + s.x as f32, feet.1 - s.y as f32);
+        let color = match (s.sand, s.size % 2) {
+            (false, _) => DUST,
+            (true, 0) => SAND[0],
+            (true, _) => SAND[1],
+        };
+        let r = graphene::Rect::new((x - size / 2.0).round(), (y - size).round(), size, size);
+        snapshot.append_color(&color, &r);
+    }
+}
+
+/// Basamak basamak yükselen kum tümseği. Yengecin önünde durur.
+fn mound(snapshot: &gtk4::Snapshot, feet: (f32, f32), c: f32, m: Mound) {
+    const ROW: f32 = 0.6;
+    const HEIGHT: f32 = 3.0;
+    let height = HEIGHT * m.height as f32 / 100.0;
+    let (x, floor) = (feet.0 + m.x as f32, feet.1 - m.y as f32);
+    let rect = |left: f32, up: f32, w: f32, h: f32, color: &gdk::RGBA| {
+        let (left, top) = ((x + left * c).round(), (floor - up * c).round());
+        let r = graphene::Rect::new(left, top, (w * c).round(), (h * c).ceil());
+        snapshot.append_color(color, &r);
+    };
+    let rows = (height / ROW).ceil() as i32;
+    for i in 0..rows {
+        let up = (i as f32 * ROW + ROW).min(height);
+        let width = |up: f32| {
+            let part = (up / height).clamp(0.0, 1.0);
+            // Etekleri yayvan, tepesi yuvarlak.
+            (4.0 + 11.0 * (height / HEIGHT).sqrt()) * (1.0 - part * part).sqrt().max(0.3)
+                + 3.0 * (1.0 - part).powi(3)
+        };
+        let half = width(i as f32 * ROW);
+        rect(-half, up, half * 2.0, ROW, &SAND[0]);
+        // Üstteki basamağın örtmediği kenar ışık alır.
+        let next = if i + 1 < rows { width(up) } else { 0.0 };
+        rect(-half, up, half - next, ROW * 0.4, &SAND[2]);
+        rect(next, up, half - next, ROW * 0.4, &SAND[2]);
+    }
+    for (left, up) in [(-9.0, 0.9), (-5.0, 2.1), (-1.5, 1.2), (2.0, 2.5), (5.5, 1.0), (9.5, 1.5)] {
+        if up < height * 0.75 {
+            rect(left, up, 0.8, 0.5, &SAND[1]);
+        }
     }
 }
 
@@ -203,17 +299,13 @@ fn front(rect: &dyn Fn(f32, f32, f32, f32, &gdk::RGBA), f: &Frame) {
     let (p, body) = (&f.pose, &f.color);
     let dy = p.drop as f32;
     rect(2.0, dy, 13.0, 8.0, body);
-    rect(0.0, 4.0 + dy - p.arms[0] as f32, 2.0, 2.0, body);
-    // Tencere karıştırırken kolu `pot` çizer.
-    let cooking = matches!(p.emote, Emote::Pot(_));
-    if !(cooking && f.flip) {
-        rect(15.0, 4.0 + dy - p.arms[1] as f32, 2.0, 2.0, body);
+    // Kollar ve bacaklar gövdenin altına uzanır: eğilince arada çizgi kalmaz.
+    rect(0.0, 4.0 + dy - p.arms[0] as f32, 3.0, 2.0, body);
+    rect(14.0, 4.0 + dy - p.arms[1] as f32, 3.0, 2.0, body);
+    for (col, len) in LEG_COLS.into_iter().zip(p.legs).filter(|(_, len)| *len > 0) {
+        rect(col as f32, 7.0 + dy, 1.0, 1.0 + len as f32, body);
     }
-    for (col, len) in LEG_COLS.into_iter().zip(p.legs) {
-        rect(col as f32, 8.0 + dy, 1.0, len as f32, body);
-    }
-    let look = if cooking && f.flip { -p.look } else { p.look };
-    eyes(rect, p.eyes, look as f32, dy, &f.eye_color);
+    eyes(rect, p.eyes, p.look as f32, dy, &f.eye_color);
 }
 
 fn eyes(
@@ -238,76 +330,50 @@ fn eyes(
                 rect(x - 0.8, 3.0 + dy, 0.8, 0.8, color);
                 rect(x + 1.0, 3.0 + dy, 0.8, 0.8, color);
             }
+            // > <
+            Eyes::Ouch => {
+                let (tip, ends) = if col < 8.0 { (x + 0.6, x - 0.2) } else { (x - 0.2, x + 0.6) };
+                rect(tip, 2.8 + dy, 0.8, 0.8, color);
+                rect(ends, 2.0 + dy, 0.8, 0.8, color);
+                rect(ends, 3.6 + dy, 0.8, 0.8, color);
+            }
         }
     }
 }
 
-/// Claude Code'daki "Clawd stirs a steaming pot" çizimi, aynı ölçü ve renklerle.
-fn pot(side: &dyn Fn(f32, f32, f32, f32, &gdk::RGBA), step: u8, body: &gdk::RGBA) {
+/// Önünde, arkası bize dönük açık bir laptop. Yanlarından yazdığı kod parçacıkları uçuşur.
+fn laptop(rect: &dyn Fn(f32, f32, f32, f32, &gdk::RGBA), step: u8, body: &gdk::RGBA) {
     let rgb = |hex: u32, alpha: f32| {
         let c = |shift: u32| ((hex >> shift) & 0xff) as f32 / 255.0;
         gdk::RGBA::new(c(16), c(8), c(0), alpha)
     };
-    let (gold, metal) = (rgb(0xe9b44c, 1.0), rgb(0x94a0b0, 1.0));
     // Döngünün neresinde: 0-1.
-    let turn = step as f32 / 26.0;
-
-    for i in 0..6 {
-        side(24.0 + i as f32 * 2.0, 9.0, 1.0, 1.0, &rgb(0xf59e0b, 1.0));
-        side(25.0 + i as f32 * 2.0, 9.0, 1.0, 1.0, &rgb(0xef4444, 1.0));
+    let turn = step as f32 / 24.0;
+    for (i, (x, w, color)) in [
+        (-1.6, 1.4, 0x7ee787),
+        (17.6, 1.0, 0x79c0ff),
+        (-2.8, 0.8, 0xfde047),
+        (17.2, 1.6, 0x7ee787),
+        (-1.2, 0.8, 0x79c0ff),
+        (18.6, 0.8, 0xfde047),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = (turn + i as f32 / 6.0).fract();
+        let y = 8.0 - t * 8.0;
+        let alpha = if t < 0.6 { 1.0 } else { (1.0 - t) / 0.4 };
+        rect(x - 0.2, y - 0.2, w + 0.4, 1.0, &rgb(0x171210, alpha * 0.7));
+        rect(x, y, w, 0.6, &rgb(color, alpha));
     }
-    let (sparks, color): (&[f32], _) = if (step / 3).is_multiple_of(2) {
-        (&[26.0, 30.0, 33.0], rgb(0xfde047, 1.0))
-    } else {
-        (&[25.0, 28.0, 32.0, 34.0], rgb(0xf59e0b, 1.0))
-    };
-    for &x in sparks {
-        side(x, 8.0, 1.0, 1.0, &color);
-    }
-
-    // Kaşık (20.5, -2.5) etrafında sallanır, ucu tencerenin içinde kalır.
-    let angle = (30.0 + 12.5 * (turn * std::f32::consts::TAU).cos()).to_radians();
-    for i in -2..12 {
-        let (x, y) = (i as f32 * angle.cos(), i as f32 * angle.sin());
-        side((20.0 + x).round(), (-3.0 + y).round(), 1.0, 1.0, &rgb(0xbe8e5c, 1.0));
-    }
-
-    for (x, y, w) in [
-        (21.0, 2.0, 2.0),
-        (37.0, 2.0, 2.0),
-        (22.0, 3.0, 1.0),
-        (21.0, 4.0, 2.0),
-        (38.0, 4.0, 1.0),
-        (22.0, 5.0, 1.0),
-        (22.0, 6.0, 1.0),
-    ] {
-        side(x, y, w, 1.0, &metal);
-    }
-    side(23.0, 2.0, 14.0, 1.0, &gold);
-    side(23.0, 3.0, 14.0, 4.0, &rgb(0x5f6b7a, 1.0));
-    side(23.0, 7.0, 13.0, 1.0, &rgb(0x5f6b7a, 1.0));
-    side(37.0, 3.0, 1.0, 4.0, &rgb(0x465160, 1.0));
-    side(36.0, 7.0, 1.0, 1.0, &rgb(0x465160, 1.0));
-
-    for (i, x) in [25.0, 30.0, 34.0].into_iter().enumerate() {
-        if (step as usize + i * 4) % 13 > 8 {
-            side(x, 1.0, 1.0, 1.0, &gold);
-        }
-    }
-    for (i, x) in [24.0, 28.0, 32.0, 35.0].into_iter().enumerate() {
-        let t = (turn + i as f32 * 0.25).fract();
-        let alpha = if t < 0.2 { t * 4.25 } else { 0.85 * (1.0 - t) / 0.8 };
-        let sway = (t * std::f32::consts::TAU).sin() * if i % 2 == 0 { 0.8 } else { -0.8 };
-        let (x, y) = (x + sway, -1.0 - t * 9.0);
-        let steam = rgb(0x9aa3ad, alpha);
-        side(x + 1.0, y, 2.0, 1.0, &steam);
-        side(x, y + 1.0, 4.0, 1.0, &steam);
-        side(x + 1.0, y + 2.0, 2.0, 1.0, &steam);
-    }
-
-    // Kaşığı tutan kol.
-    for i in 0..6 {
-        side(15.0 + i as f32, 3.0 - i as f32, 2.0, 1.0, body);
-        side(15.0 + i as f32, 2.0 - i as f32, 2.0, 1.0, body);
-    }
+    // Ekranın yüzüne vuran ışığı yazdıkça titrer.
+    let glow = if step % 5 < 3 { 0.85 } else { 0.55 };
+    rect(3.0, 5.0, 11.0, 0.4, &rgb(0xbfe3ff, glow));
+    rect(2.6, 5.4, 11.8, 3.8, &rgb(0x8b95a5, 1.0));
+    rect(2.6, 5.4, 11.8, 0.4, &rgb(0xb4bdca, 1.0));
+    // Kapaktaki küçük yıldız.
+    rect(8.2, 6.4, 0.6, 1.8, body);
+    rect(7.6, 7.0, 1.8, 0.6, body);
+    rect(1.6, 9.2, 13.8, 0.8, &rgb(0x5f6b7a, 1.0));
+    rect(7.0, 9.2, 3.0, 0.3, &rgb(0x465160, 1.0));
 }

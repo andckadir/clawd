@@ -81,9 +81,6 @@ const fn lasting(secs: f64, key: Key) -> Key {
     Key { secs, ..key }
 }
 
-/// Yere sertçe inince.
-pub const LANDING: &[Key] = &[CROUCH, LAND];
-
 /// Veda: el sallar, döne döne sıçrayıp yerin altına düşer, son bir kez bakıp göz kırpar.
 pub const FAREWELL: &[Key] = &[
     wave(true),
@@ -157,7 +154,27 @@ impl Trick {
             Trick::Wink => const { &[Key { eyes: Eyes::Wink, secs: 0.3, ..STAND }] },
             Trick::Look => const { &[lasting(0.3, UP_RIGHT), lasting(0.3, UP_LEFT)] },
             Trick::Jump => {
-                const { &[CROUCH, LAND, at(3.0, CHEER), STAND, CROUCH, LAND, at(3.0, CHEER), STAND] }
+                // Yarım saniyeden kısa iki sıçrayış; yükseklikler gerçek bir atışınki gibi.
+                const {
+                    &[
+                        lasting(0.08, CROUCH),
+                        at(3.0, lasting(0.06, STAND)),
+                        at(4.8, lasting(0.06, CHEER)),
+                        at(5.4, lasting(0.06, CHEER)),
+                        at(4.8, lasting(0.06, CHEER)),
+                        at(3.0, lasting(0.06, CHEER)),
+                        lasting(0.06, CHEER),
+                        lasting(0.1, LAND),
+                        at(3.0, lasting(0.06, STAND)),
+                        at(4.8, lasting(0.06, CHEER)),
+                        at(5.4, lasting(0.06, CHEER)),
+                        at(4.8, lasting(0.06, CHEER)),
+                        at(3.0, lasting(0.06, CHEER)),
+                        lasting(0.06, CHEER),
+                        lasting(0.1, LAND),
+                        STAND,
+                    ]
+                }
             }
             Trick::Cheer => const {
                 &[
@@ -414,7 +431,7 @@ mod tests {
         for rows in TURNS {
             assert!(rows.iter().all(|r| r.len() == 17 && r.bytes().all(|b| b".#o".contains(&b))));
         }
-        for keys in Trick::ALL.iter().map(|t| t.keys()).chain([LANDING, FAREWELL]) {
+        for keys in Trick::ALL.iter().map(|t| t.keys()).chain([FAREWELL]) {
             for k in keys {
                 assert!(k.secs > 0.0);
                 if let Body::Turn(n) = k.body {

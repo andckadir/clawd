@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4::gdk::prelude::GdkCairoContextExt;
 use gtk4::prelude::*;
@@ -17,6 +17,7 @@ use crate::crab::Work;
 use crate::desktop;
 use crate::history;
 use crate::i18n::t;
+use crate::net;
 use crate::recall::Recall;
 use crate::screen::desktop_bounds;
 
@@ -24,6 +25,8 @@ const WIDTH: i32 = 400;
 const MARGIN: i32 = 8;
 /// Yazı kutusu buna kadar uzar, sonrası kutunun içinde kayar.
 const INPUT_MAX_HEIGHT: i32 = 120;
+/// Araç bu kadar susarsa internete bakılır.
+const SILENCE: Duration = Duration::from_secs(12);
 const TAIL_W: i32 = 20;
 const TAIL_H: i32 = 12;
 
@@ -33,6 +36,8 @@ pub enum Signal {
     Started,
     /// Yanıt sürerken ne yapıldığı değişti.
     Working(Work),
+    /// İnternet koptu, gelince yanıt kendiliğinden sürer.
+    Offline,
     /// Yanıt bitti (hata dahil). Kullanıcı durdurduysa `Stopped` gelir.
     Finished { is_error: bool },
     Stopped,
@@ -43,6 +48,8 @@ struct Session {
     backend: Backend,
     directory: PathBuf,
     saved: bool,
+    /// Son soruda verilen talimat.
+    persona: String,
     id: String,
 }
 
@@ -570,102 +577,268 @@ impl Chat {
         self.fill("");
         self.recall.borrow_mut().push(&prompt);
         self.add(&format!("› {prompt}"), "user");
+        glib::spawn_future_local(self.clone().converse(prompt));
+    }
+
+    /// Soruyu sorar ve yanıtı balona yazar. İnternet koparsa bekler, gelince sürdürür.
+    async fn converse(self: Rc<Self>, prompt: String) {
         let settings = config::get();
-        let session = self
+        let ai = &settings.ai;
+        let generation = self.generation.get();
+        let persona = ai::persona(ai);
+        let (mut session, is_changed) = self
             .session
             .borrow()
             .as_ref()
             .filter(|s| {
-                s.backend == settings.ai.backend
-                    && s.directory == settings.ai.directory
-                    && s.saved == settings.ai.history
+                s.backend == ai.backend && s.directory == ai.directory && s.saved == ai.history
             })
-            .map(|s| s.id.clone());
-        let question = match ai::ask(&settings.ai, session.as_deref(), &prompt) {
-            Ok(q) => q,
-            Err(e) => {
-                self.add(&t().cannot_start.replace("{}", e.message()), "error");
-                (self.notify)(Signal::Finished { is_error: true });
+            .map_or((None, false), |s| (Some(s.id.clone()), s.persona != persona));
+        let mut message =
+            if is_changed { ai::with_new_settings(ai, &prompt) } else { prompt.clone() };
+        let mut reply = Reply::default();
+        // Bir araç çalıştıysa soru baştan sorulmaz, iş iki kez yapılmasın.
+        let mut has_worked = false;
+        let mut is_error = false;
+
+        (self.notify)(Signal::Started);
+        loop {
+            let question = match ai::ask(ai, session.as_deref(), &message) {
+                Ok(q) => q,
+                Err(e) => {
+                    self.add(&t().cannot_start.replace("{}", e.message()), "error");
+                    is_error = true;
+                    break;
+                }
+            };
+            let proc = question.process.clone();
+            self.running.replace(Some(proc.clone()));
+            self.button.set_label(t().stop);
+            self.set_status(Some(t().thinking));
+            let link = Rc::new(Link::default());
+            glib::spawn_future_local(self.clone().watch(proc.clone(), link.clone(), ai.backend));
+
+            let current = || {
+                self.generation.get() == generation && self.running.borrow().as_ref() == Some(&proc)
+            };
+            let result = question
+                .run(|event| {
+                    link.heard(&event);
+                    // Oturum kimliği durdurulsa da saklanır ki sohbet kaldığı yerden sürsün.
+                    if let Event::Session(id) = &event {
+                        if !ai.history {
+                            history::mark_unsaved(ai.backend, id);
+                        }
+                        if self.generation.get() == generation {
+                            self.session.replace(Some(Session {
+                                backend: ai.backend,
+                                directory: ai.directory.clone(),
+                                saved: ai.history,
+                                persona: persona.clone(),
+                                id: id.clone(),
+                            }));
+                        }
+                        return;
+                    }
+                    // Bağlantı koptuğu için kapatılan aracın son sözleri gösterilmez.
+                    if !current() || link.is_lost.get() {
+                        return;
+                    }
+                    match event {
+                        Event::Session(_) | Event::ToolDone | Event::Stalled => {}
+                        Event::TextStart => {
+                            (self.notify)(Signal::Working(Work::Think));
+                            reply.start_block();
+                        }
+                        Event::Text(t) => {
+                            self.set_status(None);
+                            reply.push(&self, &t);
+                        }
+                        Event::Tool(name) => {
+                            has_worked = true;
+                            reply.end_block();
+                            (self.notify)(Signal::Working(ai::work(&name)));
+                            self.set_status(Some(&t().using_tool.replace("{}", &name)));
+                        }
+                        Event::Done { text: full, is_error: e } => {
+                            is_error = e;
+                            if e || reply.text.is_empty() {
+                                self.add(&full, if e { "error" } else { "answer" });
+                            }
+                        }
+                    }
+                })
+                .await;
+            if !current() {
+                self.discard_ended();
                 return;
             }
-        };
-        let proc = question.process.clone();
-        self.running.replace(Some(proc.clone()));
-        self.button.set_label(t().stop);
-        self.set_status(Some(t().thinking));
-        (self.notify)(Signal::Started);
-
-        let chat = self.clone();
-        let generation = self.generation.get();
-        glib::spawn_future_local(async move {
-            let mut answer: Option<gtk4::Label> = None;
-            let mut text = String::new();
-            let mut is_error = false;
-            let current = || {
-                chat.generation.get() == generation
-                    && chat.running.borrow().as_ref() == Some(&proc)
-            };
-            let result = question.run(|event| {
-                // Oturum kimliği durdurulsa da saklanır ki sohbet kaldığı yerden sürsün.
-                if let Event::Session(id) = &event {
-                    if !settings.ai.history {
-                        history::mark_unsaved(settings.ai.backend, id);
-                    }
-                    if chat.generation.get() == generation {
-                        chat.session.replace(Some(Session {
-                            backend: settings.ai.backend,
-                            directory: settings.ai.directory.clone(),
-                            saved: settings.ai.history,
-                            id: id.clone(),
-                        }));
-                    }
-                    return;
+            if !link.is_lost.get() {
+                self.discard_ended();
+                if let Err(msg) = result {
+                    is_error = true;
+                    self.add(&msg, "error");
                 }
+                break;
+            }
+
+            reply.drop_unfinished(&self);
+            if has_worked {
+                session = self.session.borrow().as_ref().map(|s| s.id.clone());
+                message = ai::CONTINUE.to_owned();
+            } else if session.is_none()
+                && let Some(s) = self.session.take()
+            {
+                // Soru yeni bir sohbette baştan sorulacak, yarım kalan geçmişte durmasın.
+                history::mark_unsaved(s.backend, &s.id);
+            }
+            self.discard_ended();
+            self.set_status(Some(t().offline));
+            (self.notify)(Signal::Offline);
+            let mut pause = 2;
+            while !net::reachable(ai.backend).await {
+                glib::timeout_future_seconds(pause).await;
+                pause = (pause + 1).min(8);
                 if !current() {
                     return;
                 }
-                match event {
-                    Event::Session(_) => {}
-                    Event::TextStart => {
-                        (chat.notify)(Signal::Working(Work::Think));
-                        if !text.is_empty() {
-                            text.push_str("\n\n");
-                        }
-                    }
-                    Event::Text(t) => {
-                        text.push_str(&t);
-                        chat.set_status(None);
-                        answer
-                            .get_or_insert_with(|| chat.add("", "answer"))
-                            .set_text(text.trim());
-                        chat.fit();
-                    }
-                    Event::Tool(name) => {
-                        (chat.notify)(Signal::Working(ai::work(&name)));
-                        chat.set_status(Some(&t().using_tool.replace("{}", &name)));
-                    }
-                    Event::Done { text: full, is_error: e } => {
-                        is_error = e;
-                        if e || text.is_empty() {
-                            chat.add(&full, if e { "error" } else { "answer" });
-                        }
-                    }
-                }
-            })
-            .await;
-            chat.discard_ended();
+            }
             if !current() {
                 return;
             }
-            if let Err(msg) = result {
-                is_error = true;
-                chat.add(&msg, "error");
+            (self.notify)(Signal::Working(Work::Think));
+        }
+        self.running.replace(None);
+        self.button.set_label(t().ask);
+        self.set_status(None);
+        (self.notify)(Signal::Finished { is_error });
+    }
+
+    /// Yanıt beklenirken bağlantıyı izler, koptuysa süreci kapatır. Araçlar kendileri dakikalarca
+    /// sessizce yeniden dener.
+    async fn watch(self: Rc<Self>, proc: gio::Subprocess, link: Rc<Link>, backend: Backend) {
+        let is_over = || self.running.borrow().as_ref() != Some(&proc);
+        // Sunucuya buradan hiç ulaşılamıyorsa (vekil sunucu gibi) sessizlik bir şey anlatmaz.
+        let was_reachable = net::reachable(backend).await;
+        loop {
+            glib::timeout_future_seconds(1).await;
+            if is_over() {
+                return;
             }
-            chat.running.replace(None);
-            chat.button.set_label(t().ask);
-            chat.set_status(None);
-            (chat.notify)(Signal::Finished { is_error });
-        });
+            let is_suspect = || {
+                // Bilgisayarda süren bir iş internet olmasa da yarıda kesilmez.
+                link.working.get() == 0
+                    && (link.is_stalled.get()
+                        || net::is_unplugged()
+                        || (was_reachable && link.heard_at.get().elapsed() > SILENCE))
+            };
+            if !is_suspect() {
+                continue;
+            }
+            if net::reachable(backend).await {
+                link.is_stalled.set(false);
+                link.heard_at.set(Instant::now());
+                continue;
+            }
+            // Anlık bir kesinti olabilir, bir kez daha bakılır.
+            glib::timeout_future_seconds(2).await;
+            if net::reachable(backend).await || !is_suspect() {
+                continue;
+            }
+            if is_over() {
+                return;
+            }
+            link.is_lost.set(true);
+            proc.send_signal(15);
+            glib::timeout_future_seconds(3).await;
+            proc.force_exit();
+            return;
+        }
+    }
+}
+
+/// Balondaki yanıt. Araç kullanımlarının arasındaki her metin ayrı bir bölümdür.
+#[derive(Default)]
+struct Reply {
+    label: Option<gtk4::Label>,
+    text: String,
+    /// Yazılmakta olan bölümün başladığı yer.
+    open: Option<usize>,
+}
+
+impl Reply {
+    fn start_block(&mut self) {
+        self.open = Some(self.text.len());
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+    }
+
+    fn end_block(&mut self) {
+        self.open = None;
+    }
+
+    fn push(&mut self, chat: &Chat, text: &str) {
+        self.text.push_str(text);
+        self.label.get_or_insert_with(|| chat.add("", "answer")).set_text(self.text.trim());
+        chat.fit();
+    }
+
+    /// Yarım kalan bölümü siler, çünkü model onu yeniden yazacak.
+    fn drop_unfinished(&mut self, chat: &Chat) {
+        if let Some(start) = self.open.take() {
+            self.text.truncate(start);
+        }
+        if let Some(l) = &self.label {
+            l.set_text(self.text.trim());
+        }
+        if self.text.trim().is_empty()
+            && let Some(l) = self.label.take()
+        {
+            chat.log.remove(&l);
+        }
+        chat.fit();
+    }
+}
+
+/// Çalışan aracın bağlantısı hakkında bilinenler.
+struct Link {
+    /// Araç son olarak ne zaman bir şey yazdı?
+    heard_at: Cell<Instant>,
+    /// Sunucuya ulaşamadığını bildirdi.
+    is_stalled: Cell<bool>,
+    /// Bilgisayarda süren komut ve dosya işleri.
+    working: Cell<u32>,
+    /// Bağlantı koptu, süreç bu yüzden kapatıldı.
+    is_lost: Cell<bool>,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Link {
+            heard_at: Cell::new(Instant::now()),
+            is_stalled: Cell::new(false),
+            working: Cell::new(0),
+            is_lost: Cell::new(false),
+        }
+    }
+}
+
+impl Link {
+    fn heard(&self, event: &Event) {
+        self.heard_at.set(Instant::now());
+        match event {
+            Event::Stalled => {
+                self.is_stalled.set(true);
+                self.working.set(0);
+            }
+            Event::Tool(_) => self.working.set(self.working.get() + 1),
+            Event::ToolDone => self.working.set(self.working.get().saturating_sub(1)),
+            _ => {
+                self.is_stalled.set(false);
+                self.working.set(0);
+            }
+        }
     }
 }
 

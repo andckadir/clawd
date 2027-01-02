@@ -18,6 +18,7 @@ pub struct Strings {
     pub stop: &'static str,
     pub thinking: &'static str,
     pub copied: &'static str,
+    pub offline: &'static str,
     /// `{}` aracın adıdır.
     pub using_tool: &'static str,
     pub answer_ready: &'static str,
@@ -59,6 +60,7 @@ static TR: Strings = Strings {
     stop: "Durdur",
     thinking: "düşünüyor…",
     copied: "Kopyalandı",
+    offline: "İnternet yok. Gelince kendim devam edeceğim…",
     using_tool: "{} kullanıyor…",
     answer_ready: "Yanıt hazır!",
     problem: "Bir sorun çıktı!",
@@ -90,6 +92,7 @@ static EN: Strings = Strings {
     stop: "Stop",
     thinking: "thinking…",
     copied: "Copied",
+    offline: "No internet. I'll carry on once it's back…",
     using_tool: "using {}…",
     answer_ready: "Answer ready!",
     problem: "Something went wrong!",
